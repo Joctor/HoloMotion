@@ -330,6 +330,20 @@ def train(args, config, *, time_budget=None):
                 args.resume, allow_code_change=args.allow_resume_code_change
             )
             write_json(args.output / "resume.json", runner.resume_source)
+            if getattr(args, "reset_lr", None) is not None:
+                before = dict(runner.algorithm.learning_rates)
+                runner.algorithm.reset_learning_rate(float(args.reset_lr))
+                print(
+                    json.dumps(
+                        {
+                            "learning_rate_reset": {
+                                "from": before,
+                                "to": dict(runner.algorithm.learning_rates),
+                            }
+                        }
+                    ),
+                    flush=True,
+                )
         elif args.supervised_checkpoint:
             runner.initialize_from_supervised(args.supervised_checkpoint)
         elif args.policy_checkpoint:

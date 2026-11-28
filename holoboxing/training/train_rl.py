@@ -273,6 +273,23 @@ def main(argv=None):
     )
     parser.add_argument("--allow-resume-code-change", action="store_true")
     parser.add_argument(
+        "--reset-lr",
+        type=float,
+        default=None,
+        help=(
+            "on resume, move every role's step to this rate. The KL "
+            "controller is proportional, so against a frozen opponent -- "
+            "where the policy converges and an update moves almost nothing "
+            "-- it ratchets the rate up with nothing to push it back: 1.5e-4 "
+            "to 9.2e-4 over 100 updates while KL stayed at 0.003. That number "
+            "is baked into the checkpoint as the schedule, so unfreezing "
+            "starts the run 6x above the step the same weights trained at. "
+            "The value is explicit because config.learning_rate (1e-5) is "
+            "only the initial value, not the operating point. Needs "
+            "--resume."
+        ),
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         required=True,
@@ -353,6 +370,8 @@ def main(argv=None):
         parser.error("--match-bonus must be nonnegative (0 disables it)")
     if args.critic_warmup < 0:
         parser.error("--critic-warmup must be nonnegative")
+    if args.reset_lr is not None and not args.resume:
+        parser.error("--reset-lr only applies to --resume")
     if not 1 <= args.critic_warmup_lr <= 1000:
         parser.error("--critic-warmup-lr must lie in [1, 1000]")
     if not 0 < args.shape_scale <= 1:

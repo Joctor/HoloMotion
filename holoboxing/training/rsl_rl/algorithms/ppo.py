@@ -158,14 +158,57 @@ class PPO:
         self.actor_frozen = frozen
         if frozen:
             self._warmup_learning_rates = dict(self.learning_rates)
+            # The multiplier is capped by the configured budget rather than
+            # only by ``lr_scale``. A run resumed from a checkpoint whose rate
+            # the KL controller had already walked up (6.6e-4 against a frozen
+            # opponent, 1.8e-2 after 20x) would train above the ceiling the
+            # config declares, and nothing downstream would report it: the
+            # archived rate is the *unmultiplied* one, so the only place the
+            # overshoot exists is the live parameter groups.
+            ceiling = self.config.max_learning_rate
             for role in ROLES:
-                self._set_rate(role, self._warmup_learning_rates[role] * lr_scale)
+                self._set_rate(
+                    role,
+                    min(self._warmup_learning_rates[role] * lr_scale, ceiling),
+                )
             self.grad_norm = grad_norm
         else:
             for role in ROLES:
                 self._set_rate(role, self._warmup_learning_rates[role])
             self._warmup_learning_rates = None
             self.grad_norm = None
+
+    def reset_learning_rate(self, rate):
+        """Move the schedule onto an explicit rate, for every role.
+
+        The KL controller is proportional, ``lr *= sqrt(desired/kl)``, which is
+        correct against a moving opponent and degenerate against a frozen one:
+        once the policy has converged to the best response, the gradient is
+        small, one update moves the policy a short distance, KL reads far
+        below target, and the controller raises the step. Nothing pushes back,
+        because the quantity it regulates is genuinely small. Measured over
+        100 updates against a frozen opponent the rate walked 1.5e-4 -> 6.6e-4
+        and the next single update took it to 9.2e-4 (6.2x where the same
+        weights had trained stably) while KL stayed at 0.003; the critic's loss
+        went 7.6 -> 16.7 over that run with ``max_abs_log_ratio`` peaking at
+        19.8 instead of 6.8.
+
+        The rate is therefore an artefact of the previous opponent schedule,
+        not a property of the weights, and unfreezing is exactly the moment it
+        is stale. The target is passed in rather than read from the config:
+        ``config.learning_rate`` is 1e-5, only the *initial* value, and the
+        1.5e-4 this problem actually settles on is the controller's own fixed
+        point -- resetting to the config would cut the step 15x, the opposite
+        of the correction.
+        """
+        cfg = self.config
+        if not cfg.min_learning_rate <= rate <= cfg.max_learning_rate:
+            raise ValueError(
+                f"Reset learning rate {rate} outside "
+                f"[{cfg.min_learning_rate}, {cfg.max_learning_rate}]"
+            )
+        for role in ROLES:
+            self._set_rate(role, rate)
 
     def _set_rate(self, role, lr):
         self.learning_rates[role] = lr

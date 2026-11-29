@@ -83,13 +83,16 @@ class CrouchReference:
     which reads as a fall, not as a crouch. Hands are deliberately left alone:
     body down, guard up, which is the posture that was beating us.
 
-    Depth is metres and single-variable by design. 0.12 is 15% of the ~0.80 m
-    standing pelvis height recorded in ``pelvis_h``; the limit is 0.20 because
-    past that the knee solution stops being a squat and starts being a
-    sit-down, and the opponent's own balance reward never saw that pose.
+    Depth is metres and single-variable by design. Two ceilings, and they mean
+    different things. 0.20 is where the *knee* solution stops reading as a
+    squat and starts reading as a sit-down, so it is the largest depth worth
+    using as a curriculum. 0.60 is the probe ceiling: deep enough that the
+    tracking ratio (measured 70% at 0.12 m: 0.0845 m of pelvis drop) either
+    holds or collapses, which is the only way to find where this mechanism
+    gives up. Anything past 0.20 is a measurement, not a training opponent.
     """
 
-    LIMIT = 0.20
+    LIMIT = 0.60
 
     def __init__(self, depth, num_envs, device, *, role=1):
         self.depth = float(depth)

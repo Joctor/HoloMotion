@@ -416,10 +416,14 @@ def main(argv=None):
         ("--opponent-crouch", args.opponent_crouch),
         ("--eval-crouch", eval_crouch),
     ):
-        if not 0.0 <= value <= 0.20:
+        # Keep in step with ``CrouchReference.LIMIT``. 0.20 is the largest
+        # depth that still reads as a squat; past that it is a probe, and the
+        # number worth reading is whether the pelvis actually follows.
+        if not 0.0 <= value <= 0.60:
             parser.error(
-                f"{flag} must lie in [0, 0.20] m; past 0.20 the knee "
-                "solution stops being a squat and the opponent falls over"
+                f"{flag} must lie in [0, 0.60] m; past 0.20 the knee solution "
+                "stops reading as a squat, and past 0.60 the offset stops "
+                "being a posture probe and starts being a fall command"
             )
     if args.eval_crouch is not None and not args.eval_interval:
         parser.error("--eval-crouch requires --eval-interval")

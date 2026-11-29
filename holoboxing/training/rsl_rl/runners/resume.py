@@ -342,6 +342,7 @@ def validate_learning_state(runner, state):
     pool_state = (
         state.get("opponent_pool")
         if runner.opponent_pool is not None
+        and not reset_pool
         and opponent_source(protocol)
         == opponent_source(runner.training_protocol)
         else None
@@ -491,7 +492,9 @@ def configuration_difference(saved, current, ignore=()):
     return "; ".join(changed)
 
 
-def resume(runner, path, checkpoint_format, allow_code_change=False):
+def resume(
+    runner, path, checkpoint_format, allow_code_change=False, reset_pool=False
+):
     if (
         runner.iteration
         or runner.observations is not None
@@ -583,7 +586,16 @@ def resume(runner, path, checkpoint_format, allow_code_change=False):
     same_source = opponent_source(
         state.get("training_protocol", {"mode": "paired"})
     ) == opponent_source(runner.training_protocol)
-    if runner.opponent_pool is not None and same_source:
+    if runner.opponent_pool is not None and reset_pool:
+        # The archived window describes the schedule the previous run trained
+        # under, and ``validate`` refuses a different capacity or interval --
+        # which is correct for a normal resume and a dead end when the window
+        # itself is the thing being fixed. Dropping it seeds the first
+        # ``prepare`` from the resuming weights, exactly as the standing ->
+        # self-play handover does, so the run keeps its optimiser, critic and
+        # AMP replay but starts a fresh opponent curriculum.
+        runner.opponent_pool.reset_schedule()
+    elif runner.opponent_pool is not None and same_source:
         pool_state = state.get("opponent_pool")
         if pool_state is not None:
             runner.opponent_pool.load_state_dict(pool_state)

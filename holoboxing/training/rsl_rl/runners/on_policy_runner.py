@@ -652,6 +652,7 @@ class OnPolicyRunner:
                 )
                 metrics = self.env.metrics.get(agent, {})
                 empty = torch.zeros_like(done, dtype=torch.float32)
+                mirror = AGENTS[1] if agent == AGENTS[0] else AGENTS[0]
                 rewards[agent] = reward
                 values = {
                     "task_reward": mean_valid(task_rewards[agent]),
@@ -711,6 +712,52 @@ class OnPolicyRunner:
                             self.opponent_pool.selected_iteration
                             if self.opponent_pool is not None
                             else -1
+                        )
+                    ),
+                    # The pool's frontier and its width. ``opponent_iteration``
+                    # alone cannot separate "rotation stopped" from "the last
+                    # few draws all landed on old slots" -- 100 updates at
+                    # interval 16 looked like a stall for exactly that reason
+                    # -- and the width decides whether the window spans a
+                    # curriculum or a cluster of clones (8 slots x 16 updates
+                    # = 112 updates, against 8 x 256 = 2048 by default).
+                    "opponent_latest": torch.tensor(
+                        float(
+                            self.opponent_pool.latest_iteration
+                            if self.opponent_pool is not None
+                            else -1
+                        )
+                    ),
+                    "opponent_pool_size": torch.tensor(
+                        float(
+                            len(self.opponent_pool.snapshots)
+                            if self.opponent_pool is not None
+                            else 0
+                        )
+                    ),
+                    "opponent_refreshes": torch.tensor(
+                        float(
+                            self.opponent_pool.refreshes
+                            if self.opponent_pool is not None
+                            else 0
+                        )
+                    ),
+                    # Posture of both fighters, from the env telemetry that
+                    # already existed but was never forwarded. The opponent's
+                    # row is the only way to confirm a crouch injection
+                    # actually landed (a reference offset the controller
+                    # cannot track reads as a normal stance and would
+                    # otherwise be invisible until the exchange numbers move).
+                    "pelvis_h": mean_valid(metrics.get("pelvis_h", empty)),
+                    "tilt_deg": mean_valid(metrics.get("tilt_deg", empty)),
+                    "opponent_pelvis_h": mean_valid(
+                        self.env.metrics.get(mirror, {}).get(
+                            "pelvis_h", empty
+                        )
+                    ),
+                    "opponent_tilt_deg": mean_valid(
+                        self.env.metrics.get(mirror, {}).get(
+                            "tilt_deg", empty
                         )
                     ),
                     # Mean impulse of the punches that actually touched, in
@@ -1099,8 +1146,9 @@ class OnPolicyRunner:
             # part of ``policy.state_dict``, so anything that restores weights
             # -- resume, supervised init, a future loader -- can leave the
             # module holding an opponent the pool does not name. Trained
-            # against, that silently produces a run whose ``opponent_iteration``
-            # column is false; caught only at save, it burns the whole run.
+            # against, that silently produces a run whose
+            # ``opponent_iteration`` column is false; caught only at save, it
+            # burns the whole run.
             self.opponent_pool.check_installed()
 
         first_iteration = self.iteration

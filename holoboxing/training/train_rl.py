@@ -273,6 +273,45 @@ def main(argv=None):
     )
     parser.add_argument("--allow-resume-code-change", action="store_true")
     parser.add_argument(
+        "--pool-reset",
+        action="store_true",
+        help=(
+            "on resume, discard the archived opponent window and re-seed it "
+            "from the resuming weights. Needed whenever the window itself is "
+            "the variable: ``validate`` refuses a capacity/interval change by "
+            "design, so a run trained at interval 16 could never move to the "
+            "default 256. Optimiser, critic and AMP replay are kept -- only "
+            "the opponent curriculum restarts, one update after t=0."
+        ),
+    )
+    parser.add_argument(
+        "--opponent-crouch",
+        type=float,
+        default=0.0,
+        help=(
+            "lower the training opponent's reference pelvis by this many "
+            "metres (0 = off, 0.12 = 15% of the 0.80 m standing pelvis "
+            "height). Implemented in the 225D reference, not in the world: "
+            "the ankles stay planted and the lower controller flexes the "
+            "knees, so it is a squat rather than a fall. Exists because the "
+            "self-play pool only ever contains one posture -- measured "
+            "against a stronger anchor, conceded rose 18% while scored rose "
+            "0.3%, i.e. the entire deficit is defence against a fighter who "
+            "gets under our guard."
+        ),
+    )
+    parser.add_argument(
+        "--eval-crouch",
+        type=float,
+        default=None,
+        help=(
+            "crouch depth for the eval opponent (default: same as "
+            "--opponent-crouch). The readout only means something against the "
+            "posture being trained: a standing anchor improves while the "
+            "crouching one does not, and that gap is the whole point."
+        ),
+    )
+    parser.add_argument(
         "--reset-lr",
         type=float,
         default=None,
@@ -370,8 +409,26 @@ def main(argv=None):
         parser.error("--match-bonus must be nonnegative (0 disables it)")
     if args.critic_warmup < 0:
         parser.error("--critic-warmup must be nonnegative")
+    eval_crouch = (
+        args.opponent_crouch if args.eval_crouch is None else args.eval_crouch
+    )
+    for flag, value in (
+        ("--opponent-crouch", args.opponent_crouch),
+        ("--eval-crouch", eval_crouch),
+    ):
+        if not 0.0 <= value <= 0.20:
+            parser.error(
+                f"{flag} must lie in [0, 0.20] m; past 0.20 the knee "
+                "solution stops being a squat and the opponent falls over"
+            )
+    if args.eval_crouch is not None and not args.eval_interval:
+        parser.error("--eval-crouch requires --eval-interval")
     if args.reset_lr is not None and not args.resume:
         parser.error("--reset-lr only applies to --resume")
+    if args.pool_reset and not args.resume:
+        parser.error("--pool-reset only applies to --resume")
+    if args.pool_reset and args.opponent_frozen:
+        parser.error("--pool-reset contradicts --opponent-frozen")
     if not 1 <= args.critic_warmup_lr <= 1000:
         parser.error("--critic-warmup-lr must lie in [1, 1000]")
     if not 0 < args.shape_scale <= 1:

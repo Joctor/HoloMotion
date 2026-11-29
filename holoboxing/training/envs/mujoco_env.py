@@ -28,6 +28,7 @@ from holoboxing.training.envs.nonfinite import (
 from holoboxing.training.envs.onnx_lower import OnnxLower
 from holoboxing.training.rsl_rl.algorithms.ppo import require_finite
 from holoboxing.training.rsl_rl.modules.amp import amp_frame
+from holoboxing.training.standing_reference import CrouchReference
 from holoboxing.training.tasks.combat.config.sandbag import (
     AGENTS,
     BODY_NAMES,
@@ -185,6 +186,7 @@ class MujocoSandbagEnv:
         seed=42,
         *,
         standing_reference=None,
+        opponent_crouch=0.0,
         balance_exponent=2.0,
         shaping_scale=1.0,
         match_bonus=0.0,
@@ -192,6 +194,19 @@ class MujocoSandbagEnv:
     ):
         self.device, self.num_envs = torch.device(device), worlds
         self.standing_reference = standing_reference
+        # Posture distortion applied to the opponent's reference only. Same
+        # convention as every other probe knob: a constructor argument, not a
+        # ``TrainConfig`` field, so old checkpoints keep resuming. See
+        # ``CrouchReference`` for why the offset goes on the pelvis rather
+        # than on the root.
+        self.opponent_crouch = CrouchReference(
+            opponent_crouch, worlds, device, role=1
+        )
+        self.reference_overrides = tuple(
+            item
+            for item in (standing_reference, self.opponent_crouch)
+            if item is not None
+        )
         # Shape of the fall-margin band, not a price: see
         # ``balance_margin_reward``. 2.0 is the historical square.
         self.balance_exponent = float(balance_exponent)
@@ -521,8 +536,8 @@ class MujocoSandbagEnv:
 
     def _reset(self, ids):
         self.physics.reset(ids)
-        if self.standing_reference is not None:
-            self.standing_reference.reset(ids)
+        for override in self.reference_overrides:
+            override.reset(ids)
         qpos = wp.to_torch(self.physics.data.qpos)
         extent = torch.tensor(
             [0.05, 0.05, 0.01, 0.1, 0.1, 0.2], device=self.device
@@ -664,7 +679,9 @@ class MujocoSandbagEnv:
         physical = torch.stack([actions[a] for a in AGENTS], 1).flatten(0, 1)
         start = {a: self._amp(a) for a in AGENTS}
         joint_actions, outputs = self.lower.autonomous(
-            self.measured, physical, reference_override=self.standing_reference
+            self.measured,
+            physical,
+            reference_override=self.reference_overrides or None,
         )
         require_finite((joint_actions, outputs), "lower controller output")
         for role, agent in enumerate(AGENTS):

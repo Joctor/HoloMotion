@@ -123,9 +123,20 @@ def train(args, config, *, time_budget=None):
         args.output / ".runtime",
         config.seed,
         standing_reference=standing,
+        opponent_crouch=float(getattr(args, "opponent_crouch", 0.0) or 0.0),
         balance_exponent=float(getattr(args, "balance_exponent", 2.0) or 2.0),
         shaping_scale=float(getattr(args, "shape_scale", 1.0)),
         match_bonus=float(getattr(args, "match_bonus", 0.0)),
+    )
+    eval_crouch = getattr(args, "eval_crouch", None)
+    write_json(
+        args.output / "opponent_crouch.json",
+        {
+            "training": env.opponent_crouch.depth,
+            "eval": env.opponent_crouch.depth
+            if eval_crouch is None
+            else float(eval_crouch),
+        },
     )
     # A second, smaller simulator for the greedy readout. It owns its physics
     # buffers, referees and episodes, so evaluating can never truncate or
@@ -146,6 +157,11 @@ def train(args, config, *, time_budget=None):
                 eval_device,
                 args.output / ".runtime_eval",
                 config.seed + 1,
+                opponent_crouch=(
+                    env.opponent_crouch.depth
+                    if getattr(args, "eval_crouch", None) is None
+                    else float(args.eval_crouch)
+                ),
                 balance_exponent=float(
                     getattr(args, "balance_exponent", 2.0) or 2.0
                 ),
@@ -327,7 +343,9 @@ def train(args, config, *, time_budget=None):
         print(json.dumps({"objective": objective}), flush=True)
         if args.resume:
             runner.resume(
-                args.resume, allow_code_change=args.allow_resume_code_change
+                args.resume,
+                allow_code_change=args.allow_resume_code_change,
+                reset_pool=bool(getattr(args, "pool_reset", False)),
             )
             write_json(args.output / "resume.json", runner.resume_source)
             if getattr(args, "reset_lr", None) is not None:

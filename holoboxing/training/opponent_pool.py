@@ -30,6 +30,9 @@ class OpponentPool:
         self.snapshots = []
         self.selected = None
         self.next_refresh = 0
+        # Counted since this process started, not persisted: it is a liveness
+        # check on the schedule, and on resume the schedule restarts.
+        self.refreshes = 0
         if frozen is not None:
             self._freeze(frozen, interval)
             return
@@ -179,6 +182,20 @@ class OpponentPool:
             return -1
         return int(self.snapshots[self.selected]["iteration"])
 
+    @property
+    def latest_iteration(self):
+        """Newest snapshot *in the pool*, whether or not it is installed.
+
+        ``selected_iteration`` reads a uniform draw over the window, not the
+        pool's frontier, so a run where the draws happen to keep landing on
+        old slots looks exactly like a pool that stopped taking snapshots.
+        That ambiguity cost a round of analysis; these two numbers together
+        settle it in one line of the log.
+        """
+        if not self.snapshots:
+            return -1
+        return int(self.snapshots[-1]["iteration"])
+
     def prepare(self, iteration):
         """Change at update boundaries; the caller keeps the fight running.
 
@@ -211,8 +228,22 @@ class OpponentPool:
             torch.randint(len(self.snapshots), (), generator=self.generator)
         )
         self.next_refresh = iteration + self.interval
+        self.refreshes += 1
         self._install()
         return True
+
+    def reset_schedule(self):
+        """Drop the window and let the next ``prepare`` re-seed from ego.
+
+        Used on resume when the *schedule* is the variable being changed: the
+        archived pool was built under a different capacity or interval, and
+        ``validate`` refuses that difference by design. The weights, optimiser
+        and critic are unaffected -- only the opponent curriculum restarts.
+        """
+        if self.frozen:
+            raise ValueError("A frozen opponent set has no schedule to reset")
+        self.snapshots, self.selected, self.next_refresh = [], None, 0
+        self.refreshes = 0
 
     def state_dict(self):
         return copy.deepcopy(

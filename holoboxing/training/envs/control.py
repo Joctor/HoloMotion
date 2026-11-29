@@ -423,6 +423,28 @@ __all__ = [
 ]
 
 
+def apply_reference_overrides(
+    override, measured, position, quaternion, anchor, height
+):
+    """Run one override or a sequence of them, in order, over a reference.
+
+    A single object is the historical calling convention. A sequence lets
+    posture distortions stack -- the world-anchored standing hold and the
+    crouch offset both want to edit the same reference, and neither should
+    have to know the other exists. Order matters: the standing hold replaces
+    the opponent's rows outright, so anything that edits them must run after
+    it.
+    """
+    overrides = (
+        override if isinstance(override, (list, tuple)) else (override,)
+    )
+    for item in overrides:
+        position, quaternion, anchor, height = item.apply(
+            measured, position, quaternion, anchor, height
+        )
+    return position, quaternion, anchor, height
+
+
 class CommonLower:
     def __init__(self, env, controllers, agents, action_dim=225):
         if action_dim != 225:
@@ -459,8 +481,8 @@ class CommonLower:
         ground = self.env.scene.env_origins[:, 2:3].repeat_interleave(2, dim=0)
         height = anchor[:, 2:3] - ground
         if reference_override is not None:
-            p, q, anchor, height = reference_override.apply(
-                measured, p, q, anchor, height
+            p, q, anchor, height = apply_reference_overrides(
+                reference_override, measured, p, q, anchor, height
             )
         return self._execute(measured, p, q, anchor, height)
 

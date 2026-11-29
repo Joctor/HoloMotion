@@ -3,8 +3,14 @@
 import torch
 from torch.nn import functional as F
 
+from holoboxing.evaluation.runtime.model_contract import INPUT_LINK_NAMES
 from holoboxing.training.tasks.combat.mdp.geometry import decode_output
 from holomotion.src.utils.torch_utils import quat_from_matrix
+
+# The 225D reference is (5 future frames) x (5 links) x (3 position + 6
+# rotation). The link order is the participant contract, so the pelvis index is
+# looked up rather than written as a literal.
+PELVIS = INPUT_LINK_NAMES.index("pelvis")
 
 
 class WorldStandingReference:
@@ -54,4 +60,56 @@ class WorldStandingReference:
             (height, self.height),
         ):
             output[role_rows] = fixed
+        return position, quaternion, anchor, height
+
+
+class CrouchReference:
+    """Push the opponent's reference pelvis down; feet and hands stay put.
+
+    Why this is the missing opponent, in one line: against a stronger anchor
+    every point we lost was defence -- conceded went 42.6 -> 50.2 (+18%),
+    scored went 67.6 -> 69.5 (+0.3%), and the same signature appears in the
+    user's own read ("the other side crouches deeper, hits our torso, we
+    cannot reach its head"). The training pool is self-play, so it never
+    contains a different *posture*, only different weights in the same
+    posture. This is the cheapest way to put one there.
+
+    The mechanism has to go through the reference, not the world. The 225D
+    target is (5 frames) x (pelvis, 2 wrists, 2 ankles) relative to the
+    current root, so subtracting ``depth`` from the pelvis z alone keeps the
+    ankles planted and makes the lower controller flex the knees -- a squat.
+    Moving the whole reference down in world space (or moving the root the
+    solver is told about) would drive the feet through the floor instead,
+    which reads as a fall, not as a crouch. Hands are deliberately left alone:
+    body down, guard up, which is the posture that was beating us.
+
+    Depth is metres and single-variable by design. 0.12 is 15% of the ~0.80 m
+    standing pelvis height recorded in ``pelvis_h``; the limit is 0.20 because
+    past that the knee solution stops being a squat and starts being a
+    sit-down, and the opponent's own balance reward never saw that pose.
+    """
+
+    LIMIT = 0.20
+
+    def __init__(self, depth, num_envs, device, *, role=1):
+        self.depth = float(depth)
+        if not 0.0 <= self.depth <= self.LIMIT:
+            raise ValueError(
+                f"crouch depth must lie in [0, {self.LIMIT}] m, "
+                f"got {self.depth}"
+            )
+        if role not in (0, 1) or type(num_envs) is not int or num_envs < 1:
+            raise ValueError("Invalid crouch role or environment count")
+        self.role, self.num_envs = role, num_envs
+
+    def reset(self, ids):
+        """Stateless: the offset is a constant, not an episode variable."""
+
+    @torch.no_grad()
+    def apply(self, measured, position, quaternion, anchor, height):
+        if self.depth:
+            # Out of place: ``position`` arrives from ``decode_c`` and is
+            # shared with whoever else reads the reference this step.
+            position = position.clone()
+            position[slice(self.role, None, 2), :, PELVIS, 2] -= self.depth
         return position, quaternion, anchor, height

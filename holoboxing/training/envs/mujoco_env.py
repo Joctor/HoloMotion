@@ -187,6 +187,9 @@ class MujocoSandbagEnv:
         *,
         standing_reference=None,
         opponent_crouch=0.0,
+        self_crouch=0.0,
+        self_crouch_back=0.0,
+        self_crouch_base=0.71,
         balance_exponent=2.0,
         shaping_scale=1.0,
         match_bonus=0.0,
@@ -200,11 +203,33 @@ class MujocoSandbagEnv:
         # ``CrouchReference`` for why the offset goes on the pelvis rather
         # than on the root.
         self.opponent_crouch = CrouchReference(
-            opponent_crouch, worlds, device, role=1
+            opponent_crouch, worlds, device, role=1, mode="offset"
+        )
+        # The same distortion applied to *our* reference, in the one mode that
+        # cannot be answered: the pelvis row of the action is a residual
+        # around the live pelvis, so an offset competes with the policy's own
+        # stance budget, while a clamp is a ceiling on its reference. This is
+        # the difference between teaching it about a crouching opponent and
+        # teaching it to be one -- the opponent was injected with the weight's
+        # own standing skill and could not fight from the squat (0.40 m asked
+        # landed 0.223 m with 30% of its scoring rate), so the posture has to
+        # be trained, not transplanted.
+        self.self_crouch = CrouchReference(
+            self_crouch,
+            worlds,
+            device,
+            role=0,
+            mode="clamp",
+            back=self_crouch_back,
+            base=self_crouch_base,
         )
         self.reference_overrides = tuple(
             item
-            for item in (standing_reference, self.opponent_crouch)
+            for item in (
+                standing_reference,
+                self.self_crouch,
+                self.opponent_crouch,
+            )
             if item is not None
         )
         # Shape of the fall-margin band, not a price: see
@@ -784,6 +809,16 @@ class MujocoSandbagEnv:
                 # which is the geometry of being hit rather than the average
                 # geometry of the round.
                 **posture,
+                # Share of the five reference frames whose pelvis target the
+                # self-crouch cap had to pull down. 1.0 means the policy still
+                # commands a standing pelvis and the whole posture is the
+                # cap's; below 1 it is asking for the squat on its own, which
+                # is the only column that separates "forced to crouch" from
+                # "learned to crouch". Role 1 has no self-crouch, so its copy
+                # is identically zero.
+                "self_crouch_clamped": self.self_crouch.engaged.clone()
+                if index == 0
+                else torch.zeros_like(conceded),
                 "gap_at_conceded": gap * (conceded > 0).float(),
                 "tilt_at_conceded": posture["tilt_deg"]
                 * (conceded > 0).float(),

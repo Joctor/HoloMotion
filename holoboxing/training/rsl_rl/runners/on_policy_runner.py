@@ -785,6 +785,18 @@ class OnPolicyRunner:
                             "hip_pitch", empty
                         )
                     ),
+                    # Posture of both fighters is above; this one is the
+                    # self-crouch cap's own accounting. ``pelvis_h`` says the
+                    # body went down; it cannot say whether the policy agreed.
+                    # 1.0 = every reference frame had to be pulled down, so
+                    # the squat is entirely the constraint and the policy is
+                    # still asking to stand. Below 1 the policy is commanding
+                    # the crouch itself, which is the transition this whole
+                    # experiment exists to produce. Ego only (role 1 has no
+                    # self-crouch).
+                    "self_crouch_clamped": mean_valid(
+                        metrics.get("self_crouch_clamped", empty)
+                    ),
                     # Mean impulse of the punches that actually touched, in
                     # N*s. The unconditional mean is useless here -- 95% of
                     # world-steps are air, so it reads 0.05 no matter how hard

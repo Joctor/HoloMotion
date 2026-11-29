@@ -124,11 +124,19 @@ def train(args, config, *, time_budget=None):
         config.seed,
         standing_reference=standing,
         opponent_crouch=float(getattr(args, "opponent_crouch", 0.0) or 0.0),
+        self_crouch=float(getattr(args, "self_crouch", 0.0) or 0.0),
+        self_crouch_back=float(
+            getattr(args, "self_crouch_back", 0.0) or 0.0
+        ),
+        self_crouch_base=float(
+            getattr(args, "self_crouch_base", 0.71) or 0.71
+        ),
         balance_exponent=float(getattr(args, "balance_exponent", 2.0) or 2.0),
         shaping_scale=float(getattr(args, "shape_scale", 1.0)),
         match_bonus=float(getattr(args, "match_bonus", 0.0)),
     )
     eval_crouch = getattr(args, "eval_crouch", None)
+    eval_self_crouch = getattr(args, "eval_self_crouch", None)
     write_json(
         args.output / "opponent_crouch.json",
         {
@@ -137,6 +145,45 @@ def train(args, config, *, time_budget=None):
             if eval_crouch is None
             else float(eval_crouch),
         },
+    )
+    # Separate file because the two depths answer different questions: the
+    # opponent's is the threat being trained against, ours is the posture the
+    # policy is being built inside. A run that changes one and not the other
+    # is a different experiment, and the only place that survives is here --
+    # unlike the opponent's, ours is enforced by a clamp on the ego's own
+    # reference, so it is not recoverable from any metric afterwards.
+    write_json(
+        args.output / "self_crouch.json",
+        {
+            "training": env.self_crouch.depth,
+            "mode": env.self_crouch.mode,
+            "back": env.self_crouch.back,
+            "base": env.self_crouch.base,
+            "ceiling_abs": env.self_crouch.base - env.self_crouch.depth,
+            "eval": env.self_crouch.depth
+            if eval_self_crouch is None
+            else float(eval_self_crouch),
+        },
+    )
+    # In the log as well as the file: the posture is the one setting that
+    # cannot be recovered from a metric afterwards, and a pasted log is what
+    # a run gets diagnosed from.
+    print(
+        json.dumps(
+            {
+                "opponent_crouch": env.opponent_crouch.depth,
+                "self_crouch": env.self_crouch.depth,
+                "self_crouch_back": env.self_crouch.back,
+                "self_crouch_mode": env.self_crouch.mode,
+                # The number to hold `ego/pelvis_h` against. If the readout
+                # settles anywhere else, either the legs ran out of travel or
+                # `--self-crouch-base` is not this checkpoint's stance.
+                "self_crouch_ceiling": round(
+                    env.self_crouch.base - env.self_crouch.depth, 3
+                ),
+            }
+        ),
+        flush=True,
     )
     # A second, smaller simulator for the greedy readout. It owns its physics
     # buffers, referees and episodes, so evaluating can never truncate or
@@ -162,6 +209,20 @@ def train(args, config, *, time_budget=None):
                     if getattr(args, "eval_crouch", None) is None
                     else float(args.eval_crouch)
                 ),
+                # Default to the training posture: a readout that lets the
+                # policy stand measures a fighter that will not exist in the
+                # match it is being prepared for. Pass 0 explicitly to ask the
+                # opposite question -- whether the crouch-built policy can
+                # still box upright.
+                self_crouch=(
+                    env.self_crouch.depth
+                    if getattr(args, "eval_self_crouch", None) is None
+                    else float(args.eval_self_crouch)
+                ),
+                # The sit-back is part of the posture, not of the depth, so it
+                # is never varied between trainer and readout.
+                self_crouch_back=env.self_crouch.back,
+                self_crouch_base=env.self_crouch.base,
                 balance_exponent=float(
                     getattr(args, "balance_exponent", 2.0) or 2.0
                 ),

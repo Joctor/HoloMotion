@@ -11,6 +11,13 @@ from holomotion.src.utils.torch_utils import quat_from_matrix
 # rotation). The link order is the participant contract, so the pelvis index is
 # looked up rather than written as a literal.
 PELVIS = INPUT_LINK_NAMES.index("pelvis")
+# The two feet, in contract order. They are the anchor the sit-back shift is
+# measured against, so their order only matters for the pair being symmetric.
+ANKLES = tuple(
+    index
+    for index, name in enumerate(INPUT_LINK_NAMES)
+    if name.endswith("ankle_roll_link")
+)
 
 
 class WorldStandingReference:
@@ -64,55 +71,217 @@ class WorldStandingReference:
 
 
 class CrouchReference:
-    """Push the opponent's reference pelvis down; feet and hands stay put.
+    """Push a reference's pelvis down; feet, hands and anchor stay put.
 
-    Why this is the missing opponent, in one line: against a stronger anchor
-    every point we lost was defence -- conceded went 42.6 -> 50.2 (+18%),
-    scored went 67.6 -> 69.5 (+0.3%), and the same signature appears in the
-    user's own read ("the other side crouches deeper, hits our torso, we
-    cannot reach its head"). The training pool is self-play, so it never
-    contains a different *posture*, only different weights in the same
-    posture. This is the cheapest way to put one there.
+    Two roles, two different jobs, so two modes. The distinction is not
+    cosmetic: it is the difference between *showing* a posture and *being
+    forced into* one.
+
+    ``mode="offset"`` (the opponent) subtracts ``depth`` from every frame of
+    the pelvis row unconditionally. Why this is the missing opponent, in one
+    line: against a stronger anchor every point we lost was defence --
+    conceded went 42.6 -> 50.2 (+18%), scored went 67.6 -> 69.5 (+0.3%), and
+    the same signature appears in the user's own read ("the other side
+    crouches deeper, hits our torso, we cannot reach its head"). The training
+    pool is self-play, so it never contains a different *posture*, only
+    different weights in the same posture. This is the cheapest way to put
+    one there.
+
+    ``mode="clamp"`` (ourselves) forbids the pelvis from being *taller* than
+    a fixed ceiling above the floor::
+
+        pelvis_z = min(emitted_z, ground + base - depth)
+
+    The difference matters because ``decode_c`` expresses the 225D target
+    relative to the live pelvis: the pelvis row of the action is a *residual
+    around wherever the body already is*, so an offset of 0.12 m has to be
+    paid for out of the same output budget the policy uses to place its own
+    stance, and the cheapest answer to a standing tax (upright, com_drop, and
+    an AMP discriminator fitted on standing boxing) is to spend that budget
+    standing up. ``min`` removes the option: the policy may go lower than the
+    ceiling but never higher, so the posture is a constraint of its own
+    reference rather than a bid it can outbid. Everything else is still the
+    policy's -- wrists, ankles, torso -- so what it learns is "fight from
+    here", not "stand still while the reference is dragged down".
+
+    The ceiling has to be *absolute*, and that is the one thing an earlier
+    version of this class got wrong. Writing it as ``anchor_z - depth`` (the
+    live pelvis minus the depth) reads like the same constraint but is not
+    one: it is a command that re-issues "12 cm below where you are" on every
+    control step, so a body that complies by 70% per step sees the target
+    move another 12 cm down, and descends until the legs bottom out. The
+    opponent's ``offset`` mode escapes this only because the policy can buy
+    its way back up with a 5 cm residual -- which is why 0.12 m asked lands
+    at 0.0845 m and stays there. The clamp denies that escape, so it needs a
+    floor fixed in the world instead: ``base`` is the pelvis height of the
+    current stance above the floor (read it off ``eval/pelvis_h``; 0.706 for
+    the v23 checkpoint), and ``depth`` is how far below it the ceiling sits.
+    ``base - depth`` is then directly comparable to the 0.30 m fall line.
 
     The mechanism has to go through the reference, not the world. The 225D
     target is (5 frames) x (pelvis, 2 wrists, 2 ankles) relative to the
-    current root, so subtracting ``depth`` from the pelvis z alone keeps the
-    ankles planted and makes the lower controller flex the knees -- a squat.
-    Moving the whole reference down in world space (or moving the root the
-    solver is told about) would drive the feet through the floor instead,
-    which reads as a fall, not as a crouch. Hands are deliberately left alone:
-    body down, guard up, which is the posture that was beating us.
+    current root, so lowering the pelvis z alone keeps the ankles planted and
+    makes the lower controller flex the knees -- a squat. Moving the whole
+    reference down in world space (or moving the root the solver is told
+    about) would drive the feet through the floor instead, which reads as a
+    fall, not as a crouch. Hands are deliberately left alone: body down,
+    guard up.
 
-    Depth is metres and single-variable by design. Two ceilings, and they mean
-    different things. 0.20 is where the *knee* solution stops reading as a
-    squat and starts reading as a sit-down, so it is the largest depth worth
-    using as a curriculum. 0.60 is the probe ceiling: deep enough that the
-    tracking ratio (measured 70% at 0.12 m: 0.0845 m of pelvis drop) either
-    holds or collapses, which is the only way to find where this mechanism
-    gives up. Anything past 0.20 is a measurement, not a training opponent.
+    Depth is metres and single-variable by design, but it is a *pull*, not a
+    setpoint: the target is always ``depth`` below the live pelvis, so the
+    body descends until the legs run out of travel. Measured on the opponent
+    at 70% tracking (0.12 m asked, 0.0845 m delivered) and 0.40 m asked
+    landing at 0.223 m -- 56%. Read the achieved drop off ``pelvis_h`` and
+    ``knee``, never off the flag.
+
+    Two ceilings, and they mean different things. 0.20 is where the *knee*
+    solution stops reading as a squat and starts reading as a sit-down, so it
+    is the largest depth worth using as a curriculum. 0.60 is the probe
+    ceiling: deep enough that the tracking ratio either holds or collapses,
+    which is the only way to find where this mechanism gives up. Anything
+    past 0.20 is a measurement, not a training posture.
+
+    ``back`` is the missing half of a deep squat, in metres of horizontal
+    pelvis travel *away from the opponent*. Dropping the pelvis straight down
+    with the feet pinned forces the knees forward and the torso over them: the
+    injected 0.12 m crouch already added 4.25 deg of torso tilt and 0.40 m
+    added 7.1 deg, on a fighter whose stance is 18 deg against a 20 deg free
+    band. That is not a squat, it is a fold -- which is why 0.40 m produced
+    818 KOs in 256 worlds at a mean pelvis of 0.483 m, i.e. 18 cm clear of the
+    official 0.30 m line. Height was never what fell; the geometry was.
+    Sitting the hips back lets the knees fold under a torso that stays
+    upright, and the direction is computed per world from the two measured
+    pelvises instead of a world axis, so it cannot be sign-flipped into a
+    face-plant. Wrists and ankles do not move with it: the guard stays in
+    front, which is the posture that beats a low guard.
+
+    Like the depth, the shift is a one-sided wall rather than an offset, and
+    for the same reason: the wall is "at least ``back`` metres behind the
+    ankles", measured against the *emitted* ankle rows of this step. Adding
+    ``back`` to the emitted pelvis -- which is also live-pelvis-relative --
+    would re-issue the shift every step and walk the fighter backwards into
+    the ropes at 5 cm per step until the hips ran out of travel. Expressed
+    against the feet, it holds: the pelvis stops at the wall, may still sway
+    further back or sideways, and follows the feet when he steps.
     """
 
+    MODES = ("offset", "clamp")
     LIMIT = 0.60
+    BACK_LIMIT = 0.15
+    # A stance has to be above the 0.30 m fall line to be a stance at all, and
+    # no humanoid pelvis sits at 1.2 m. Anything outside is a typo in the unit.
+    BASE_RANGE = (0.30, 1.20)
 
-    def __init__(self, depth, num_envs, device, *, role=1):
+    def __init__(
+        self,
+        depth,
+        num_envs,
+        device,
+        *,
+        role=1,
+        mode="offset",
+        back=0.0,
+        base=0.71,
+    ):
         self.depth = float(depth)
         if not 0.0 <= self.depth <= self.LIMIT:
             raise ValueError(
                 f"crouch depth must lie in [0, {self.LIMIT}] m, "
                 f"got {self.depth}"
             )
+        self.back = float(back)
+        if not 0.0 <= self.back <= self.BACK_LIMIT:
+            raise ValueError(
+                f"crouch back-shift must lie in [0, {self.BACK_LIMIT}] m, "
+                f"got {self.back}"
+            )
+        self.base = float(base)
+        low, high = self.BASE_RANGE
+        if not low <= self.base <= high:
+            raise ValueError(
+                f"standing pelvis height must lie in [{low}, {high}] m, "
+                f"got {self.base}"
+            )
         if role not in (0, 1) or type(num_envs) is not int or num_envs < 1:
             raise ValueError("Invalid crouch role or environment count")
-        self.role, self.num_envs = role, num_envs
+        if mode not in self.MODES:
+            raise ValueError(f"crouch mode must be one of {self.MODES}")
+        self.role, self.num_envs, self.mode = role, num_envs, mode
+        # Per-world diagnostic. Expect 1.0: the pelvis row of the action is a
+        # residual around the live pelvis, so commanding ``depth`` metres below
+        # itself is outside the decoder's range and the cap does all the work.
+        # A reading below 1 would mean the policy is asking for the squat on
+        # its own -- the one number that says the posture moved from the
+        # reference into the weights.
+        self.engaged = torch.zeros(num_envs, device=device)
 
     def reset(self, ids):
         """Stateless: the offset is a constant, not an episode variable."""
 
+    def _away(self, measured):
+        """Unit vector in the floor plane, pointing away from the opponent.
+
+        Read off the two measured pelvises rather than a world axis: the
+        fighters swap sides between resets and the arena is symmetric, so a
+        hardcoded +x would crouch away from the opponent half the time and
+        into him the other half. A zero separation (bodies coincident, which
+        the referee already scores) leaves the shift at zero instead of a NaN.
+        """
+        rows, theirs = (
+            slice(self.role, None, 2),
+            slice(1 - self.role, None, 2),
+        )
+        # ``measured["position"]`` is (2N, 5 links, 3) and link 0 is the
+        # pelvis, the same row ``anchor`` is taken from.
+        mine = measured["position"][rows, 0, :2]
+        delta = mine - measured["position"][theirs, 0, :2]
+        return delta / delta.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+
+    def _sit_back(self, position, rows, measured):
+        """Push the pelvis to at least ``back`` metres behind the ankles.
+
+        A wall, not an offset. ``back`` metres added to the emitted pelvis
+        would be re-issued every step -- the emitted row is live-pelvis
+        relative -- and the fighter would creep backwards until his hips ran
+        out of travel. Measured against the emitted ankle rows instead, the
+        pelvis stops at the wall, may still sway further back, and follows the
+        feet when he steps.
+        """
+        unit = self._away(measured)[:, None, :]
+        feet = 0.5 * (
+            position[rows, :, ANKLES[0], :2] + position[rows, :, ANKLES[1], :2]
+        )
+        behind = ((position[rows, :, PELVIS, :2] - feet) * unit).sum(-1)
+        position[rows, :, PELVIS, :2] += F.relu(self.back - behind)[
+            ..., None
+        ] * unit
+
     @torch.no_grad()
     def apply(self, measured, position, quaternion, anchor, height):
-        if self.depth:
-            # Out of place: ``position`` arrives from ``decode_c`` and is
-            # shared with whoever else reads the reference this step.
-            position = position.clone()
-            position[slice(self.role, None, 2), :, PELVIS, 2] -= self.depth
+        if not self.depth:
+            self.engaged.zero_()
+        if not (self.depth or self.back):
+            return position, quaternion, anchor, height
+        # Out of place: ``position`` arrives from ``decode_c`` and is shared
+        # with whoever else reads the reference this step.
+        position = position.clone()
+        rows = slice(self.role, None, 2)
+        if self.back:
+            self._sit_back(position, rows, measured)
+        pelvis = position[rows, :, PELVIS, 2]
+        if self.mode == "offset":
+            position[rows, :, PELVIS, 2] = pelvis - self.depth
+            self.engaged.fill_(1.0)
+        else:
+            # Absolute ceiling above the floor this role stands on. ``height``
+            # is the live pelvis height, so ``anchor - height`` is the ground
+            # under it, and the cap does not move with the body -- which is
+            # the whole point (see the class docstring: a live-pelvis cap
+            # re-issues itself every step and sinks until the legs bottom out).
+            ceiling = (
+                anchor[rows, 2:3] - height[rows] + (self.base - self.depth)
+            )[:, None]
+            capped = torch.minimum(pelvis, ceiling)
+            self.engaged.copy_((capped < pelvis - 1e-6).float().mean(-1))
+            position[rows, :, PELVIS, 2] = capped
         return position, quaternion, anchor, height

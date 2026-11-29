@@ -312,6 +312,73 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
+        "--self-crouch",
+        type=float,
+        default=0.0,
+        help=(
+            "forbid our own reference pelvis from standing taller than this "
+            "many metres below --self-crouch-base (0 = off). This is the "
+            "posture *we* train inside, not one we show the opponent: it goes "
+            "on the ego's 225D target as ``min(emitted, ground + base - "
+            "depth)``. The clamp rather than the offset used by "
+            "--opponent-crouch is the whole point -- the pelvis row of the "
+            "action is a residual around the live pelvis, so an offset is a "
+            "bid the policy can answer out of its own stance budget, while "
+            "``min`` is a ceiling it cannot pass. The ceiling is measured "
+            "from the floor, not from the live pelvis: a live-pelvis cap "
+            "re-issues 'this far below where you are' every step and sinks "
+            "until the legs bottom out. Read the delivered height off "
+            "pelvis_h against the startup line's ``self_crouch_ceiling``. "
+            "Requires --training-mode selfplay; 0.12-0.20 is the training "
+            "range, past 0.20 the knee solution reads as a sit-down."
+        ),
+    )
+    parser.add_argument(
+        "--eval-self-crouch",
+        type=float,
+        default=None,
+        help=(
+            "self-crouch depth for the eval simulator (default: same as "
+            "--self-crouch). Pass 0 to measure the same weights upright -- "
+            "the control that says whether the capability transferred or the "
+            "policy only works folded. Requires --eval-interval."
+        ),
+    )
+    parser.add_argument(
+        "--self-crouch-base",
+        type=float,
+        default=0.71,
+        help=(
+            "the pelvis height, above the floor, of this checkpoint's own "
+            "stance -- the reference the depth is subtracted from. Read it "
+            "off ``eval/pelvis_h`` for the policy being resumed (0.706 for "
+            "the v23 weight); the reset pose is not it, that is the nominal "
+            "0.80 the body settles down from. A value too high makes the "
+            "depth a no-op instead of a squat, too low makes it a stand-up "
+            "command, so the startup line prints ``self_crouch_ceiling`` and "
+            "the readout has to agree with it."
+        ),
+    )
+    parser.add_argument(
+        "--self-crouch-back",
+        type=float,
+        default=0.0,
+        help=(
+            "with --self-crouch, also sit our reference pelvis this many "
+            "metres back, away from the opponent, in the floor plane (0 = "
+            "straight down). Straight down is a fold, not a squat: with the "
+            "feet pinned the knees go forward and the torso follows them, "
+            "which is where the measured 22 deg of tilt at 0.12 m and 31 deg "
+            "at 0.40 m came from -- and why 0.40 m KO'd 818 of 256 worlds at "
+            "a mean pelvis 18 cm above the fall line. Hips back lets the "
+            "knees fold under a torso that stays upright, so the head stays "
+            "over the feet and ``upright`` stops being the binding term. "
+            "0.05-0.06 pairs with 0.20 m of depth; past 0.15 the centre of "
+            "mass leaves com_support's 0.22 m free zone in the other "
+            "direction."
+        ),
+    )
+    parser.add_argument(
         "--reset-lr",
         type=float,
         default=None,
@@ -427,6 +494,58 @@ def main(argv=None):
             )
     if args.eval_crouch is not None and not args.eval_interval:
         parser.error("--eval-crouch requires --eval-interval")
+    # 0.30, not the 0.60 probe ceiling: the ceiling sits at base - depth, so
+    # 0.30 leaves the pelvis at ~0.41 m, and below that the balance band --
+    # charged from 0.45 down -- pays the policy to fight the reference instead
+    # of holding a posture. The clamp is a wall, so depth is honest now: 0.12
+    # means 12 cm, not "however far the legs get".
+    if not 0.0 <= args.self_crouch <= 0.30:
+        parser.error(
+            "--self-crouch must lie in [0, 0.30] m; 0.12-0.20 is the training "
+            "range, and past 0.30 the ego's own pelvis is inside the balance "
+            "band, where the reward pays it to stand back up"
+        )
+    if not 0.30 <= args.self_crouch_base <= 1.20:
+        parser.error(
+            "--self-crouch-base must lie in [0.30, 1.20] m: it is the pelvis "
+            "height of the stance the depth is measured from, and 0.30 is the "
+            "fall line, not a stance"
+        )
+    if args.self_crouch and args.self_crouch_base - args.self_crouch < 0.30:
+        # Not a style objection: 0.30 m is where the referee calls a fall, so
+        # a ceiling under it is a command to be knocked out, and the run would
+        # measure the reflex to stand up rather than the squat.
+        parser.error(
+            f"--self-crouch {args.self_crouch} under --self-crouch-base "
+            f"{args.self_crouch_base} puts the ceiling at "
+            f"{args.self_crouch_base - args.self_crouch:.3f} m, below the "
+            "0.30 m fall line"
+        )
+    if args.self_crouch and args.training_mode != "selfplay":
+        # Paired trains both roles from one set of weights, so role 0 crouching
+        # alone is two tasks at once with no way for the actor to tell them
+        # apart. Standing is refused for the same reason the pre-crouch
+        # experiments never used it: the warm-up replaces the whole reference
+        # every step, and a posture that competes with that hold is not the
+        # posture the run will be judged in.
+        parser.error(
+            "--self-crouch requires --training-mode selfplay: paired trains "
+            "both roles from one set of weights, so role 0 crouching alone is "
+            "not a posture the policy can hold"
+        )
+    if args.eval_self_crouch is not None:
+        if not args.eval_interval:
+            parser.error("--eval-self-crouch requires --eval-interval")
+        if not 0.0 <= args.eval_self_crouch <= 0.30:
+            parser.error("--eval-self-crouch must lie in [0, 0.30] m")
+    if not 0.0 <= args.self_crouch_back <= 0.15:
+        parser.error(
+            "--self-crouch-back must lie in [0, 0.15] m; past 0.15 the centre "
+            "of mass leaves com_support's 0.22 m free zone on the far side "
+            "and the table charges the sit-back instead of the fall"
+        )
+    if args.self_crouch_back and not args.self_crouch:
+        parser.error("--self-crouch-back has no meaning without --self-crouch")
     if args.reset_lr is not None and not args.resume:
         parser.error("--reset-lr only applies to --resume")
     if args.pool_reset and not args.resume:

@@ -1044,7 +1044,20 @@ class OnPolicyRunner:
                 "opp_pelvis": 0.0,
                 "knee": 0.0,
                 "opp_knee": 0.0,
+                # Pelvis height and knee angle describe the *stance*; they do
+                # not say whether the torso stayed inside the punch window.
+                # Tilt does: a crouch that leans forward moves the one
+                # scoreable body (``torso_link`` -- the model has no head
+                # link) out of a horizontal punch's reach even though the
+                # pelvis reading looks correct.
+                "tilt": 0.0,
+                "opp_tilt": 0.0,
             }
+            # Extremum rather than mean: "could the fist get there at all" is
+            # a question about the best attempt in the round. Averaged over
+            # 3000 steps the approach leg reports like a miss, and the number
+            # that matters is whether it ever crossed ``reach_max`` (0.45 m).
+            reach_best = torch.full((worlds,), float("inf"), device=env.device)
             # Per-world round accounting for the win rate. ``point_rate`` and
             # ``conceded_rate`` are per-step increments, so a running sum is a
             # running scoreline; freezing it when the round ends is what turns
@@ -1091,6 +1104,19 @@ class OnPolicyRunner:
                 other = env.metrics.get(AGENTS[1], {})
                 totals["pelvis"] += float(metrics["pelvis_h"][valid].sum())
                 totals["knee"] += float(metrics["knee"][valid].sum())
+                if "tilt_deg" in metrics:
+                    totals["tilt"] += float(
+                        metrics["tilt_deg"][valid].sum()
+                    )
+                if "reach" in metrics:
+                    reach_best = torch.minimum(
+                        reach_best,
+                        torch.where(
+                            valid,
+                            metrics["reach"],
+                            torch.full_like(reach_best, float("inf")),
+                        ),
+                    )
                 # Guarded rather than assumed: a sandbag eval has no opponent
                 # row, and a KeyError here would switch eval off for the rest
                 # of the run (the caller catches and disables it).
@@ -1099,6 +1125,10 @@ class OnPolicyRunner:
                         other["pelvis_h"][valid].sum()
                     )
                     totals["opp_knee"] += float(other["knee"][valid].sum())
+                if "tilt_deg" in other:
+                    totals["opp_tilt"] += float(
+                        other["tilt_deg"][valid].sum()
+                    )
                 usable &= valid
                 running += metrics["point_rate"] - metrics["conceded_rate"]
                 stepped += 1.0
@@ -1152,6 +1182,24 @@ class OnPolicyRunner:
             "eval/opponent_pelvis_h": totals["opp_pelvis"] / count,
             "eval/knee": totals["knee"] / count,
             "eval/opponent_knee": totals["opp_knee"] / count,
+            # Chest tilt, both fighters. This is the column that separates
+            # "the stance is low" from "the stance is low and leaning", and
+            # only the second one takes the torso out of a horizontal
+            # punch's window.
+            "eval/tilt_deg": totals["tilt"] / count,
+            "eval/opponent_tilt_deg": totals["opp_tilt"] / count,
+            # Closest single fist approach per world, then averaged. Read it
+            # against ``reach_max`` = 0.45 m: at or under the gate the punch
+            # reward is live, well over it means every punch of that round
+            # paid nothing and produced no gradient either -- the hard gate in
+            # ``rule_point`` is ``hand_closest <= reach_max``, not a ramp.
+            "eval/reach_min": (
+                float(
+                    reach_best[usable & torch.isfinite(reach_best)].mean()
+                )
+                if (usable & torch.isfinite(reach_best)).any()
+                else 0.0
+            ),
             # The metric the competition actually scores. ``exchange`` is a
             # ratio of rates and has no preference between "both sides trade at
             # 1:1" and "nobody throws"; this is the sign of the scoreline at

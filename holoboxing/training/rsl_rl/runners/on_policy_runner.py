@@ -305,9 +305,17 @@ class OnPolicyRunner:
             raise ValueError("critic_warmup_lr must lie in [1, 1000]")
         self.updates_done = 0
 
-    def resume(self, path, *, allow_code_change=False):
+    def resume(self, path, *, allow_code_change=False, reset_pool=False):
+        # ``reset_pool`` is keyword-only and defaulted so every caller written
+        # before ``--pool-reset`` existed keeps its exact behaviour; it only
+        # tells the module-level ``resume`` to drop the archived window instead
+        # of validating it (see ``OpponentPool.reset_schedule``).
         checkpoint_resume.resume(
-            self, path, self.checkpoint_format, allow_code_change
+            self,
+            path,
+            self.checkpoint_format,
+            allow_code_change,
+            reset_pool,
         )
         # The checkpoint carries its own sigma, so a pinned run has to write
         # the pin back after the weights land.

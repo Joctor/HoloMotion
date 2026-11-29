@@ -256,6 +256,24 @@ def opponent_source(protocol):
     return protocol.get("opponent", "pool")
 
 
+SCHEDULE_KEYS = ("pool_capacity", "refresh_updates")
+
+
+def without_schedule(protocol):
+    """Drop the window recipe, keeping mode and source.
+
+    ``--pool-reset`` rebuilds the window from the resuming weights, so the
+    archived capacity/interval no longer describe anything this run will train
+    under. Comparing them would refuse the one change the flag exists for
+    (``protocol_compatible`` never opens for a schedule difference inside one
+    source), so the check is run on the remainder -- mode and source -- which
+    ``reset_schedule`` cannot rebuild.
+    """
+    if not isinstance(protocol, dict):
+        return protocol
+    return {k: v for k, v in protocol.items() if k not in SCHEDULE_KEYS}
+
+
 def protocol_compatible(saved, new):
     """Whether a checkpoint may continue under a different training protocol.
 
@@ -295,7 +313,7 @@ def protocol_compatible(saved, new):
     )
 
 
-def validate_learning_state(runner, state):
+def validate_learning_state(runner, state, *, reset_pool=False):
     cfg = runner.config
     iteration = state["iteration"]
     if type(iteration) is not int or iteration < 0:
@@ -333,7 +351,15 @@ def validate_learning_state(runner, state):
     ):
         raise ValueError("Inconsistent completed training progress")
     protocol = state.get("training_protocol", {"mode": "paired"})
-    if not protocol_compatible(protocol, runner.training_protocol):
+    compatibility = (
+        (
+            without_schedule(protocol),
+            without_schedule(runner.training_protocol),
+        )
+        if reset_pool
+        else (protocol, runner.training_protocol)
+    )
+    if not protocol_compatible(*compatibility):
         raise ValueError("Resume training mode or opponent schedule differs")
     # A source switch (rotating pool <-> frozen set) rebuilds the pool from the
     # frozen checkpoint paths, so the archived pool describes a different
@@ -503,6 +529,17 @@ def resume(
         or runner.resume_source is not None
     ):
         raise ValueError("Resume requires a fresh runner")
+    if (
+        reset_pool
+        and runner.opponent_pool is not None
+        and getattr(runner.opponent_pool, "frozen", False)
+    ):
+        # Caught here rather than in ``reset_schedule``: that one runs after
+        # the policy, optimiser and replay have already been loaded, so the
+        # failure would leave a half-restored runner behind.
+        raise ValueError(
+            "--pool-reset has no meaning with a frozen opponent set"
+        )
     state = torch.load(path, map_location="cpu", weights_only=False)
     # A warm-up checkpoint has no opponent pool at all (the opponent is a
     # world-anchored sandbag), so it cannot satisfy the self-play key set. The
@@ -554,7 +591,7 @@ def resume(
     changes = check_identity(
         state["identity"], runner.identity, allow_code_change
     )
-    validate_learning_state(runner, state)
+    validate_learning_state(runner, state, reset_pool=reset_pool)
     runner.policy.load_state_dict(state["policy"], strict=True)
     runner.normalizers.load_state_dict(state["normalizers"], strict=True)
     runner.amp.discriminator.load_state_dict(

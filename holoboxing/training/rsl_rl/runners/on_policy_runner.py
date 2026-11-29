@@ -768,6 +768,23 @@ class OnPolicyRunner:
                             "tilt_deg", empty
                         )
                     ),
+                    # Knee and hip angle, because pelvis height alone cannot
+                    # separate "the controller refused the offset" from "it
+                    # squatted and the pelvis number is real". A pelvis target
+                    # 0.12 m lower that lands as a 0.02 m drop shows up here as
+                    # a knee that barely moved; a real squat shows up as
+                    # ``knee`` rising away from NOMINAL_KNEE (0.669 rad) while
+                    # the pelvis falls.
+                    "knee": mean_valid(metrics.get("knee", empty)),
+                    "hip_pitch": mean_valid(metrics.get("hip_pitch", empty)),
+                    "opponent_knee": mean_valid(
+                        self.env.metrics.get(mirror, {}).get("knee", empty)
+                    ),
+                    "opponent_hip_pitch": mean_valid(
+                        self.env.metrics.get(mirror, {}).get(
+                            "hip_pitch", empty
+                        )
+                    ),
                     # Mean impulse of the punches that actually touched, in
                     # N*s. The unconditional mean is useless here -- 95% of
                     # world-steps are air, so it reads 0.05 no matter how hard
@@ -1017,6 +1034,16 @@ class OnPolicyRunner:
                 "right": 0.0,
                 "impulse": 0.0,
                 "impulse_n": 0.0,
+                # Posture, both fighters. The training row averages 32 steps
+                # from a single update right after resume -- the walk-in -- so
+                # it is the worst window to judge a 0.12 m reference offset in.
+                # This side runs 3000 steps against a pinned anchor with a
+                # fixed seed, which is the only place the same crouch can be
+                # read twice under identical conditions.
+                "pelvis": 0.0,
+                "opp_pelvis": 0.0,
+                "knee": 0.0,
+                "opp_knee": 0.0,
             }
             # Per-world round accounting for the win rate. ``point_rate`` and
             # ``conceded_rate`` are per-step increments, so a running sum is a
@@ -1061,6 +1088,17 @@ class OnPolicyRunner:
                 hit = impulse > 0.5
                 totals["impulse"] += float((impulse * hit).sum())
                 totals["impulse_n"] += float(hit.sum())
+                other = env.metrics.get(AGENTS[1], {})
+                totals["pelvis"] += float(metrics["pelvis_h"][valid].sum())
+                totals["knee"] += float(metrics["knee"][valid].sum())
+                # Guarded rather than assumed: a sandbag eval has no opponent
+                # row, and a KeyError here would switch eval off for the rest
+                # of the run (the caller catches and disables it).
+                if "pelvis_h" in other:
+                    totals["opp_pelvis"] += float(
+                        other["pelvis_h"][valid].sum()
+                    )
+                    totals["opp_knee"] += float(other["knee"][valid].sum())
                 usable &= valid
                 running += metrics["point_rate"] - metrics["conceded_rate"]
                 stepped += 1.0
@@ -1107,6 +1145,13 @@ class OnPolicyRunner:
             ),
             "eval/score_l": 3000.0 * totals["left"] / count,
             "eval/score_r": 3000.0 * totals["right"] / count,
+            # Posture of both fighters, same construction as ``ego/pelvis_h``.
+            # ``NOMINAL_KNEE`` is 0.669 rad: a crouch that actually took should
+            # read both a lower pelvis and a larger knee on the opponent's row.
+            "eval/pelvis_h": totals["pelvis"] / count,
+            "eval/opponent_pelvis_h": totals["opp_pelvis"] / count,
+            "eval/knee": totals["knee"] / count,
+            "eval/opponent_knee": totals["opp_knee"] / count,
             # The metric the competition actually scores. ``exchange`` is a
             # ratio of rates and has no preference between "both sides trade at
             # 1:1" and "nobody throws"; this is the sign of the scoreline at

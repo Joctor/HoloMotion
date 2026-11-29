@@ -278,10 +278,21 @@ class CrouchReference:
             # under it, and the cap does not move with the body -- which is
             # the whole point (see the class docstring: a live-pelvis cap
             # re-issues itself every step and sinks until the legs bottom out).
+            # Shape: ``pelvis`` is (rows, frames), and so is this -- ``height``
+            # is already (rows, 1), so it broadcasts along the frame axis by
+            # itself. Adding a second axis here silently broadcasts to
+            # (rows, rows, frames) instead, which is why the guard below is
+            # explicit rather than left to the assignment that fails later.
             ceiling = (
                 anchor[rows, 2:3] - height[rows] + (self.base - self.depth)
-            )[:, None]
+            )
             capped = torch.minimum(pelvis, ceiling)
+            if capped.shape != pelvis.shape:
+                raise ValueError(
+                    "Crouch ceiling broadcast to "
+                    f"{tuple(capped.shape)} against a {tuple(pelvis.shape)} "
+                    "pelvis -- check the axis added to the ceiling"
+                )
             self.engaged.copy_((capped < pelvis - 1e-6).float().mean(-1))
             position[rows, :, PELVIS, 2] = capped
         return position, quaternion, anchor, height

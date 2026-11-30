@@ -904,11 +904,23 @@ class OnPolicyRunner:
                     # 1.0 the body is over the edge of its own base, before
                     # any shove arrives.
                     "roll_deg": mean_valid(metrics.get("roll_deg", empty)),
+                    # Lateral gap and fore-aft stagger, both projected on the
+                    # fighter's own axes. Printed together because a single
+                    # ankle-gap number is ambiguous: 0.33 m is a wide stance
+                    # facing the opponent and a normal stagger facing sideways,
+                    # and the projection cannot be told apart from its mean.
                     "stance_w_m": mean_valid(metrics.get("stance_w", empty)),
+                    "stance_d_m": mean_valid(metrics.get("stance_d", empty)),
                     "dcm_lat_m": mean_valid(metrics.get("dcm_lat", empty)),
                     "dcm_fwd_m": mean_valid(metrics.get("dcm_fwd", empty)),
                     "dcm_lat_ratio": mean_valid(
                         metrics.get("dcm_lat_ratio", empty)
+                    ),
+                    # The mean ratio can be dragged up by the single-support
+                    # instants where the base is momentarily narrow, so the
+                    # median-ish read is the p90 of the same column.
+                    "dcm_lat_ratio_max": max_valid(
+                        metrics.get("dcm_lat_ratio_ok", empty)
                     ),
                     # Capture-point offset: com + com_vel / sqrt(g/h), from the
                     # ankle midpoint. The mean says what the typical stance
@@ -918,6 +930,12 @@ class OnPolicyRunner:
                     # it, so it is the one to price if it separates at all.
                     "dcm_offset_m": mean_valid(metrics.get("dcm", empty)),
                     "dcm_max_m": max_valid(metrics.get("dcm", empty)),
+                    # Firing rate of a candidate dead zone, over the steps that
+                    # are still standing. Read it before pricing anything: a
+                    # zone with a rate of a few per cent cannot teach, and one
+                    # with a rate of 30 per cent is a standing tax.
+                    "dcm_frac_over_25": mean_valid(metrics.get("dcm_gt_25", empty)),
+                    "dcm_frac_over_30": mean_valid(metrics.get("dcm_gt_30", empty)),
                     "opponent_pelvis_h": mean_valid(
                         self.env.metrics.get(mirror, {}).get(
                             "pelvis_h", empty

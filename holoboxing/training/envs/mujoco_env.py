@@ -995,19 +995,21 @@ class MujocoSandbagEnv:
         The magnitude alone cannot say which way the body is going, and the two
         directions have different support behind them: a boxer's base is long
         front to back and narrow side to side, so the same 0.20 m offset is
-        survivable forward and fatal sideways. ``stance_w`` is the lateral gap
-        between the ankle centres, which is the honest half-width to compare
-        the lateral term against -- ``com_support`` charges an isotropic 0.22 m
-        free radius regardless of how narrow the actual base is.
+        survivable forward and fatal sideways.
 
-        Split by the fighter's ``heading``, not by world axes: the worlds do
-        not share a facing, so a world-frame lateral mean cancels the two sides
-        against each other and reports a stance nobody is standing in.
+        Both the offset *and the base it is measured against* are projected on
+        the fighter's own axes. Measuring the ankle separation along world y
+        was wrong twice over: the worlds do not share a facing, so the same
+        stance reads as 0.33 m wide facing along x and as the fore-aft stagger
+        facing along y. That is how a mean ankle gap of 0.334 m and a mean
+        lateral ratio of 1.47 could describe the same bodies -- the ratio was
+        dividing by a projection that collapses on half of them.
 
-        Returns ``(total, lateral, forward, stance_width, lateral_ratio,
-        lift)``, where ``lift`` is the height of the higher foot: a body that
-        has lifted one foot is standing on half the base measured above, and
-        the two numbers have to be read together.
+        Returns a dict: ``total`` (offset norm), ``lateral`` and ``forward``
+        (signed-free components), ``stance_w`` (lateral ankle gap),
+        ``stance_d`` (fore-aft stagger), ``ratio`` (lateral offset in lateral
+        half-widths, above 1.0 means outside the base) and ``lift`` (ankle
+        height difference, zero when both feet carry weight).
         """
         body = self.scene[agent]
         feet = [
@@ -1016,7 +1018,6 @@ class MujocoSandbagEnv:
         ]
         ankles = body.data.body_pos_w[:, feet, :2]
         support = ankles.mean(dim=1)
-        width = (ankles[:, 0, 1] - ankles[:, 1, 1]).abs()
         # Differential, not absolute: the ankle link sits a few centimetres up
         # even when the foot is flat, so "height above the floor" has a
         # non-zero baseline and a threshold on it would be true every step.
@@ -1028,15 +1029,37 @@ class MujocoSandbagEnv:
         height = (com[:, 2] - self.physics.floor_height).clamp_min(0.10)
         omega = (9.81 / height).sqrt()
         dcm = com[:, :2] + body.data.root_lin_vel_w[:, :2] / omega[:, None]
-        offset = dcm - support
         cos, sin = heading.cos(), heading.sin()
+        # Lateral unit is (-sin, cos), forward is (cos, sin); same frame the
+        # posture angles are reported in.
+        split = torch.stack(
+            [sin * ankles[:, 0, 0] - cos * ankles[:, 0, 1],
+             sin * ankles[:, 1, 0] - cos * ankles[:, 1, 1]],
+            dim=-1,
+        )
+        stagger = torch.stack(
+            [cos * ankles[:, 0, 0] + sin * ankles[:, 0, 1],
+             cos * ankles[:, 1, 0] + sin * ankles[:, 1, 1]],
+            dim=-1,
+        )
+        width = (split[:, 0] - split[:, 1]).abs()
+        depth = (stagger[:, 0] - stagger[:, 1]).abs()
+        offset = dcm - support
         lateral = (sin * offset[:, 0] - cos * offset[:, 1]).abs()
         forward = (cos * offset[:, 0] + sin * offset[:, 1]).abs()
         # Ratio rather than a boolean: 1.0 means the capture point sits exactly
         # over the edge of the base, and the round is a coin toss from there.
         # The floor keeps a feet-together sample from exploding the average.
         ratio = lateral / (0.5 * width).clamp_min(0.02)
-        return offset.norm(dim=-1), lateral, forward, width, ratio, lift
+        return {
+            "total": offset.norm(dim=-1),
+            "lateral": lateral,
+            "forward": forward,
+            "stance_w": width,
+            "stance_d": depth,
+            "ratio": ratio,
+            "lift": lift,
+        }
 
     def _push_amplitude(self):
         """Shove scale for this control step, ramped if one was asked for.
@@ -1136,9 +1159,7 @@ class MujocoSandbagEnv:
             gap = torso_gap(self, agent)
             conceded = self.scorer.step_points[1 - index].float()
             posture = self._posture(agent)
-            dcm, dcm_lat, dcm_fwd, stance_w, lat_ratio, lift = self._dcm_split(
-                agent, posture["heading"]
-            )
+            dcm = self._dcm_split(agent, posture["heading"])
             self.metrics[agent] = {
                 "fallen": low[:, index],
                 "score": self.scorer.points[index].clone(),
@@ -1195,17 +1216,30 @@ class MujocoSandbagEnv:
                 # capture point is outside the base every step, which is a
                 # stance that is already falling and merely has not been
                 # pushed yet.
-                "dcm": dcm,
-                "dcm_lat": dcm_lat,
-                "dcm_fwd": dcm_fwd,
-                "stance_w": stance_w,
-                "dcm_lat_ratio": lat_ratio,
+                "dcm": dcm["total"],
+                "dcm_lat": dcm["lateral"],
+                "dcm_fwd": dcm["forward"],
+                "stance_w": dcm["stance_w"],
+                "stance_d": dcm["stance_d"],
+                "dcm_lat_ratio": dcm["ratio"],
+                # Same ratio with the steps that are already below the fall
+                # line zeroed out. Once the body is down the ankle gap
+                # collapses and the ratio explodes, so the unmasked peak says
+                # "somebody fell" rather than "somebody leaned".
+                "dcm_lat_ratio_ok": dcm["ratio"] * (1.0 - low[:, index]),
+                # Share of steps whose capture point is past a candidate dead
+                # zone. A dense penalty is only worth adding once its firing
+                # rate is known: a zone below the standing value is a standing
+                # tax, and one above the fall excursion never fires. These two
+                # are the calibration, not the reward.
+                "dcm_gt_25": (dcm["total"] > 0.25).float() * (1.0 - low[:, index]),
+                "dcm_gt_30": (dcm["total"] > 0.30).float() * (1.0 - low[:, index]),
                 # Difference in ankle height, m. The stance width above
                 # assumes both feet are down; a boxer mid-step is on one ankle,
                 # and that is the instant the lateral half-width it was
                 # leaning against disappears.
-                "lift": lift,
-                "single_support": (lift > 0.03).float(),
+                "lift": dcm["lift"],
+                "single_support": (dcm["lift"] > 0.03).float(),
                 # Share of the five reference frames whose pelvis target the
                 # self-crouch cap had to pull down. 1.0 means the policy still
                 # commands a standing pelvis and the whole posture is the

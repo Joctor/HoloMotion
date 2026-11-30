@@ -1575,7 +1575,10 @@ def lean_back_penalty(
     cos, sin = heading.cos(), heading.sin()
     # The trailing ankle is the edge a backward fall crosses first, and unlike
     # the ankle midpoint it does not move when the fighter shifts its weight.
-    rear = (cos * ankles[..., 0] + sin * ankles[..., 1]).min(dim=-1).values
+    # ``ankles`` is (N, foot, 2) while the heading is (N,), so the projection
+    # has to broadcast over the foot axis explicitly.
+    forward = cos[:, None] * ankles[..., 0] + sin[:, None] * ankles[..., 1]
+    rear = forward.min(dim=-1).values
     com = agent.data.root_com_w[..., :2]
     com_fwd = cos * com[:, 0] + sin * com[:, 1]
     behind = (rear - free - com_fwd).clamp_min(0.0)

@@ -319,6 +319,19 @@ class MujocoSandbagEnv:
         # ended.
         self.ko_watch = torch.zeros((2, 2), dtype=torch.float64)
         self.round_watch = 0.0
+        # Precursor rings: the last ``lead_steps`` samples of torso tilt, chest
+        # gap and pelvis height for both fighters. A knockout fires three
+        # seconds *after* the mistake (``ko_confirmation_s``), so the posture
+        # on the KO step describes the floor rather than the cause; these rings
+        # are read at the crossing, where the cause still exists.
+        self.lead_steps = 25
+        self.lead_tilt = torch.zeros((2, worlds, self.lead_steps), device=device)
+        self.lead_gap = torch.zeros_like(self.lead_tilt)
+        self.lead_pelvis = torch.zeros_like(self.lead_tilt)
+        # [role, 0..2] running sums of the window extrema over entries,
+        # [role, 3] number of entries they were averaged over. Sums rather than
+        # means so a resume restarts the average instead of freezing it.
+        self.lead_watch = torch.zeros((2, 4), dtype=torch.float64)
         self.actor_noise = ActorObservationNoise(device, seed)
         self.generator = torch.Generator(device=device).manual_seed(seed)
         com_offsets = self.uniform((worlds, 2, 3), -1.0, 1.0) * torch.tensor(
@@ -773,6 +786,48 @@ class MujocoSandbagEnv:
                 )
         return low, fallen
 
+    def _record_lead_window(self):
+        """What the 0.5 s before a fall looked like, as running means.
+
+        The KO counters say how often a round ends on the floor; they cannot
+        say why, and the three candidates need opposite fixes. A high
+        ``lead_tilt`` is a fighter leaning into its own punch -- fix the
+        retreat or the action rate. A small ``lead_gap`` is being worked at
+        chest range -- fix contact. A low ``lead_pelvis`` is a body that
+        squatted itself under the line rather than toppling -- fix the stance.
+        The window ends at the crossing (``fall_entered``), not at the KO,
+        because the KO is three seconds late by construction.
+
+        Each ring is refilled with the current sample when a world starts an
+        episode, so a fall in its first half second averages its own stance
+        rather than zeros or the previous round's posture.
+        """
+        try:
+            tilt = torch.stack([self.metrics[a]["tilt_deg"] for a in AGENTS])
+            gap = torch.stack([self.metrics[a]["gap"] for a in AGENTS])
+            pelvis = torch.stack([self.metrics[a]["pelvis_h"] for a in AGENTS])
+        except KeyError:
+            # A sandbag round has no second row; the rings are a diagnostic,
+            # never a prerequisite, so a missing row just skips the sample.
+            return
+        fresh = (self.episode_length_buf <= 1)[None, :, None]
+        for ring, value in (
+            (self.lead_tilt, tilt),
+            (self.lead_gap, gap),
+            (self.lead_pelvis, pelvis),
+        ):
+            ring.copy_(torch.roll(ring, 1, dims=-1))
+            ring[:, :, 0] = value
+            ring.copy_(torch.where(fresh, value[..., None], ring))
+        entered = self.fall_entered
+        if not bool(entered.any()):
+            return
+        hit = entered.t().to(torch.float64)
+        self.lead_watch[:, 0] += (self.lead_tilt.max(-1).values * hit).sum(1)
+        self.lead_watch[:, 1] += (self.lead_gap.min(-1).values * hit).sum(1)
+        self.lead_watch[:, 2] += (self.lead_pelvis.min(-1).values * hit).sum(1)
+        self.lead_watch[:, 3] += hit.sum(1)
+
     def _nonfinite_worlds(self, values):
         invalid = nonfinite_rows(values, self.num_envs, self.device)
         if bool(invalid.any()):
@@ -986,6 +1041,7 @@ class MujocoSandbagEnv:
                 "scored_l": self.scorer.scored[:, index, 0].float(),
                 "scored_r": self.scorer.scored[:, index, 1].float(),
             }
+        self._record_lead_window()
         invalid = self._nonfinite_worlds(
             {
                 "physics": {

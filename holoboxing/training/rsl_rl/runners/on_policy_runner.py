@@ -721,6 +721,19 @@ class OnPolicyRunner:
                     / max(float(self.env.round_watch), 1.0),
                     "ko_for_rate": float(self.env.ko_watch[row, 1])
                     / max(float(self.env.round_watch), 1.0),
+                    # Precursor posture, averaged over the falls this process
+                    # has seen. The window is the 0.5 s before the body crossed
+                    # 0.30 m, not the KO: tilt says the fighter leaned itself
+                    # out (fix the retreat), a small gap says it was worked at
+                    # chest range (fix contact), and a low pelvis says it
+                    # squatted under the line (fix the stance). Three different
+                    # fixes, so read them together or not at all.
+                    "fall_lead_tilt_deg": float(self.env.lead_watch[row, 0])
+                    / max(float(self.env.lead_watch[row, 3]), 1.0),
+                    "fall_lead_gap_m": float(self.env.lead_watch[row, 1])
+                    / max(float(self.env.lead_watch[row, 3]), 1.0),
+                    "fall_lead_pelvis_m": float(self.env.lead_watch[row, 2])
+                    / max(float(self.env.lead_watch[row, 3]), 1.0),
                     # Official score kept per episode, so a run that trades
                     # points for contact or falls shows up immediately.
                     "score": mean_valid(metrics.get("score", empty)),

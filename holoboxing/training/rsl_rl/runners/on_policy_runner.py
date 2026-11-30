@@ -946,6 +946,17 @@ class OnPolicyRunner:
                     # with a rate of 30 per cent is a standing tax.
                     "dcm_over_25_num": mean_valid(metrics.get("dcm_gt_25", empty)),
                     "dcm_over_30_num": mean_valid(metrics.get("dcm_gt_30", empty)),
+                    # Both halves of the double-support lateral ratio. They have
+                    # to be forwarded here, not just divided below: a missing
+                    # key pops as 0.0 and 0/0 is swallowed by the guard, so a
+                    # forgotten forwarding reads as a clean 0.000 for a whole
+                    # run instead of failing.
+                    "dcm_ratio_ds_num": mean_valid(
+                        metrics.get("dcm_ratio_ds_num", empty)
+                    ),
+                    "double_support": mean_valid(
+                        metrics.get("double_support", empty)
+                    ),
                     "dcm_alive_den": mean_valid(metrics.get("upright", empty)),
                     "opponent_pelvis_h": mean_valid(
                         self.env.metrics.get(mirror, {}).get(

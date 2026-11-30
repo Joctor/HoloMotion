@@ -669,11 +669,20 @@ class OnPolicyRunner:
                 # is. A running total for the whole process, not a window --
                 # read it after a few hundred updates, and treat 0 falls as
                 # "no evidence" rather than "no shoves".
+                # ``role`` is the string key ("ego"/"opponent") that the
+                # normalisers and info dicts are addressed with, but the
+                # histogram is a [2, 4] tensor indexed by row. Handing torch a
+                # string index does not report a bad index -- it parses the
+                # string as a dtype and dies in the C++ factory with
+                # ``new(): invalid data type 'str'``, which points at this
+                # line and explains nothing.
+                row = ROLES.index(role)
+
                 def fall_share(column):
-                    total = float(self.env.fall_watch[role, 0])
+                    total = float(self.env.fall_watch[row, 0])
                     if not total:
                         return 0.0
-                    return float(self.env.fall_watch[role, column]) / total
+                    return float(self.env.fall_watch[row, column]) / total
 
                 values = {
                     "task_reward": mean_valid(task_rewards[agent]),

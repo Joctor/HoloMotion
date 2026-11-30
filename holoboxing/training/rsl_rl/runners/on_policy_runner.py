@@ -850,6 +850,21 @@ class OnPolicyRunner:
                     # same number and a fighter that leans 10 deg back half
                     # the time looks identical to a stable one.
                     "pitch_deg": mean_valid(metrics.get("pitch_deg", empty)),
+                    # Signed sideways lean, and the reason it matters: the
+                    # reward's ``com_support`` charges an isotropic 0.22 m
+                    # radius, but a boxer's base is long front to back and
+                    # narrow side to side. ``stance_w`` is the lateral gap
+                    # between the ankles and ``dcm_lat_ratio`` measures the
+                    # lateral capture-point offset in half-widths of it -- at
+                    # 1.0 the body is over the edge of its own base, before
+                    # any shove arrives.
+                    "roll_deg": mean_valid(metrics.get("roll_deg", empty)),
+                    "stance_w_m": mean_valid(metrics.get("stance_w", empty)),
+                    "dcm_lat_m": mean_valid(metrics.get("dcm_lat", empty)),
+                    "dcm_fwd_m": mean_valid(metrics.get("dcm_fwd", empty)),
+                    "dcm_lat_ratio": mean_valid(
+                        metrics.get("dcm_lat_ratio", empty)
+                    ),
                     # Capture-point offset: com + com_vel / sqrt(g/h), from the
                     # ankle midpoint. The mean says what the typical stance
                     # costs, the max says whether the round ever got inside the

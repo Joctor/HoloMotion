@@ -902,34 +902,54 @@ class MujocoSandbagEnv:
             # into its own punch, one that went over backwards was moved by
             # something it did not start. Positive is forward (+x).
             "pitch_deg": torch.rad2deg(torch.atan2(axis[:, 0], axis[:, 2])),
+            # The other signed component. ``tilt_deg`` cannot say whether the
+            # lean is forward or sideways, and the two have different support
+            # behind them; a body whose tilt is 17 deg while its pitch is 2 deg
+            # is leaning sideways, which for a narrow base is the fatal one.
+            "roll_deg": torch.rad2deg(torch.atan2(axis[:, 1], axis[:, 2])),
             "hip_pitch": body.joint_pos[:, list(POSTURE_HIP)].mean(-1),
             "knee": body.joint_pos[:, list(POSTURE_KNEE)].mean(-1),
         }
 
-    def _dcm_offset(self, agent):
-        """Horizontal capture-point offset from the ankle midpoint, in metres.
+    def _dcm_split(self, agent):
+        """Capture-point offset, split into its forward and lateral parts.
 
         The linear inverted pendulum says a body is doomed when
         ``com + com_vel / sqrt(g/h)`` leaves the support polygon, not when the
         centre of mass does. At 0.71 m the two differ by 0.27 m per m/s, so a
         fighter that is still standing, still 0.7 m tall, and moving sideways
-        at 1 m/s is about a third of a second from the floor. Every dense term
-        in the reward table reads position only, which is why this is the one
-        quantity in the environment that can see that third of a second -- and
-        a third of a second is inside the 18-step credit horizon, while the
-        fall that follows it is not.
+        at 1 m/s is about a third of a second from the floor.
+
+        The magnitude alone cannot say which way the body is going, and the two
+        directions have different support behind them: a boxer's base is long
+        front to back and narrow side to side, so the same 0.20 m offset is
+        survivable forward and fatal sideways. ``stance_w`` is the lateral gap
+        between the ankle centres, which is the honest half-width to compare
+        the lateral term against -- ``com_support`` charges an isotropic 0.22 m
+        free radius regardless of how narrow the actual base is.
+
+        Returns ``(total, lateral, forward, stance_width, lateral_ratio)``.
         """
         body = self.scene[agent]
         feet = [
             body.body_names.index(name)
             for name in ("left_ankle_roll_link", "right_ankle_roll_link")
         ]
-        support = body.data.body_pos_w[:, feet, :2].mean(dim=1)
+        ankles = body.data.body_pos_w[:, feet, :2]
+        support = ankles.mean(dim=1)
+        width = (ankles[:, 0, 1] - ankles[:, 1, 1]).abs()
         com = body.data.root_com_w
         height = (com[:, 2] - self.physics.floor_height).clamp_min(0.10)
         omega = (9.81 / height).sqrt()
         dcm = com[:, :2] + body.data.root_lin_vel_w[:, :2] / omega[:, None]
-        return (dcm - support).norm(dim=-1)
+        offset = dcm - support
+        lateral = offset[:, 1].abs()
+        forward = offset[:, 0].abs()
+        # Ratio rather than a boolean: 1.0 means the capture point sits exactly
+        # over the edge of the base, and the round is a coin toss from there.
+        # The floor keeps a feet-together sample from exploding the average.
+        ratio = lateral / (0.5 * width).clamp_min(0.02)
+        return offset.norm(dim=-1), lateral, forward, width, ratio
 
     def _push_amplitude(self):
         """Shove scale for this control step, ramped if one was asked for.
@@ -1029,6 +1049,7 @@ class MujocoSandbagEnv:
             gap = torso_gap(self, agent)
             conceded = self.scorer.step_points[1 - index].float()
             posture = self._posture(agent)
+            dcm, dcm_lat, dcm_fwd, stance_w, lat_ratio = self._dcm_split(agent)
             self.metrics[agent] = {
                 "fallen": low[:, index],
                 "score": self.scorer.points[index].clone(),
@@ -1078,7 +1099,18 @@ class MujocoSandbagEnv:
                 # the dead zone has to be set from the distribution this
                 # policy actually produces, and the three previous attempts at
                 # guessing a posture band all turned into a standing tax.
-                "dcm": self._dcm_offset(agent),
+                # Split into forward and lateral because the base is long front
+                # to back and narrow side to side: ``stance_w`` is the lateral
+                # gap between the ankles, and ``dcm_lat_ratio`` is the lateral
+                # offset measured in half-widths of that gap. Above 1.0 the
+                # capture point is outside the base every step, which is a
+                # stance that is already falling and merely has not been
+                # pushed yet.
+                "dcm": dcm,
+                "dcm_lat": dcm_lat,
+                "dcm_fwd": dcm_fwd,
+                "stance_w": stance_w,
+                "dcm_lat_ratio": lat_ratio,
                 # Share of the five reference frames whose pelvis target the
                 # self-crouch cap had to pull down. 1.0 means the policy still
                 # commands a standing pelvis and the whole posture is the

@@ -331,7 +331,9 @@ class MujocoSandbagEnv:
         # [role, 0..2] running sums of the window extrema over entries,
         # [role, 3] number of entries they were averaged over. Sums rather than
         # means so a resume restarts the average instead of freezing it.
-        self.lead_watch = torch.zeros((2, 4), dtype=torch.float64)
+        self.lead_watch = torch.zeros(
+            (2, 4), dtype=torch.float64, device=device
+        )
         self.actor_noise = ActorObservationNoise(device, seed)
         self.generator = torch.Generator(device=device).manual_seed(seed)
         com_offsets = self.uniform((worlds, 2, 3), -1.0, 1.0) * torch.tensor(

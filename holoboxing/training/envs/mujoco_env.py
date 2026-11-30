@@ -328,11 +328,26 @@ class MujocoSandbagEnv:
         self.lead_tilt = torch.zeros((2, worlds, self.lead_steps), device=device)
         self.lead_gap = torch.zeros_like(self.lead_tilt)
         self.lead_pelvis = torch.zeros_like(self.lead_tilt)
+        # Impulse *taken* over the same window. A fall 0.4 s after a hit and a
+        # fall with no hit at all need opposite fixes -- brace against impact
+        # versus stop leaning out -- and the average impulse of the round
+        # cannot tell them apart because hits are sparse.
+        self.lead_hit = torch.zeros_like(self.lead_tilt)
+        # Capture-point offset over the same window. Sampled as a ring rather
+        # than read at the crossing, because by then the body is horizontal,
+        # the pendulum height has collapsed and the offset has stopped meaning
+        # anything: the question is whether the capture point was already
+        # outside support half a second *before* the body went. Read at the
+        # crossing it would answer a different question -- how far the corpse
+        # landed from the feet.
+        self.lead_dcm = torch.zeros_like(self.lead_tilt)
         # [role, 0..2] running sums of the window extrema over entries,
-        # [role, 3] number of entries they were averaged over. Sums rather than
+        # [role, 3] number of entries they were averaged over, [role, 4..5]
+        # pitch (signed, at the crossing) and capture-point peak (over the
+        # window), [role, 6] impulse taken over the window. Sums rather than
         # means so a resume restarts the average instead of freezing it.
         self.lead_watch = torch.zeros(
-            (2, 4), dtype=torch.float64, device=device
+            (2, 7), dtype=torch.float64, device=device
         )
         self.actor_noise = ActorObservationNoise(device, seed)
         self.generator = torch.Generator(device=device).manual_seed(seed)
@@ -808,6 +823,15 @@ class MujocoSandbagEnv:
             tilt = torch.stack([self.metrics[a]["tilt_deg"] for a in AGENTS])
             gap = torch.stack([self.metrics[a]["gap"] for a in AGENTS])
             pelvis = torch.stack([self.metrics[a]["pelvis_h"] for a in AGENTS])
+            pitch = torch.stack([self.metrics[a]["pitch_deg"] for a in AGENTS])
+            dcm = torch.stack([self.metrics[a]["dcm"] for a in AGENTS])
+            # What each fighter *took*: role 0 reads the other row's impulse.
+            taken = torch.stack(
+                [
+                    self.metrics[AGENTS[1]]["impulse"],
+                    self.metrics[AGENTS[0]]["impulse"],
+                ]
+            )
         except KeyError:
             # A sandbag round has no second row; the rings are a diagnostic,
             # never a prerequisite, so a missing row just skips the sample.
@@ -817,6 +841,8 @@ class MujocoSandbagEnv:
             (self.lead_tilt, tilt),
             (self.lead_gap, gap),
             (self.lead_pelvis, pelvis),
+            (self.lead_hit, taken),
+            (self.lead_dcm, dcm),
         ):
             ring.copy_(torch.roll(ring, 1, dims=-1))
             ring[:, :, 0] = value
@@ -829,6 +855,9 @@ class MujocoSandbagEnv:
         self.lead_watch[:, 1] += (self.lead_gap.min(-1).values * hit).sum(1)
         self.lead_watch[:, 2] += (self.lead_pelvis.min(-1).values * hit).sum(1)
         self.lead_watch[:, 3] += hit.sum(1)
+        self.lead_watch[:, 4] += (pitch * hit).sum(1)
+        self.lead_watch[:, 5] += (self.lead_dcm.max(-1).values * hit).sum(1)
+        self.lead_watch[:, 6] += (self.lead_hit.max(-1).values * hit).sum(1)
 
     def _nonfinite_worlds(self, values):
         invalid = nonfinite_rows(values, self.num_envs, self.device)
@@ -861,18 +890,46 @@ class MujocoSandbagEnv:
         floor = self.physics.floor_height
         up = torch.zeros_like(body.body_quat_w[:, POSTURE_TORSO, :3])
         up[:, 2] = 1.0
-        world_up = quat_apply_wxyz(
-            body.body_quat_w[:, POSTURE_TORSO], up
-        )[:, 2]
+        axis = quat_apply_wxyz(body.body_quat_w[:, POSTURE_TORSO], up)
         return {
             "pelvis_h": body.body_pos_w[:, POSTURE_PELVIS, 2] - floor,
             "torso_h": body.body_pos_w[:, POSTURE_TORSO, 2] - floor,
             "tilt_deg": torch.rad2deg(
-                torch.arccos(world_up.clamp(-1.0, 1.0))
+                torch.arccos(axis[:, 2].clamp(-1.0, 1.0))
             ),
+            # ``tilt_deg`` is unsigned, and the two directions are different
+            # failures: a torso that crossed the line face first was leaning
+            # into its own punch, one that went over backwards was moved by
+            # something it did not start. Positive is forward (+x).
+            "pitch_deg": torch.rad2deg(torch.atan2(axis[:, 0], axis[:, 2])),
             "hip_pitch": body.joint_pos[:, list(POSTURE_HIP)].mean(-1),
             "knee": body.joint_pos[:, list(POSTURE_KNEE)].mean(-1),
         }
+
+    def _dcm_offset(self, agent):
+        """Horizontal capture-point offset from the ankle midpoint, in metres.
+
+        The linear inverted pendulum says a body is doomed when
+        ``com + com_vel / sqrt(g/h)`` leaves the support polygon, not when the
+        centre of mass does. At 0.71 m the two differ by 0.27 m per m/s, so a
+        fighter that is still standing, still 0.7 m tall, and moving sideways
+        at 1 m/s is about a third of a second from the floor. Every dense term
+        in the reward table reads position only, which is why this is the one
+        quantity in the environment that can see that third of a second -- and
+        a third of a second is inside the 18-step credit horizon, while the
+        fall that follows it is not.
+        """
+        body = self.scene[agent]
+        feet = [
+            body.body_names.index(name)
+            for name in ("left_ankle_roll_link", "right_ankle_roll_link")
+        ]
+        support = body.data.body_pos_w[:, feet, :2].mean(dim=1)
+        com = body.data.root_com_w
+        height = (com[:, 2] - self.physics.floor_height).clamp_min(0.10)
+        omega = (9.81 / height).sqrt()
+        dcm = com[:, :2] + body.data.root_lin_vel_w[:, :2] / omega[:, None]
+        return (dcm - support).norm(dim=-1)
 
     def _push_amplitude(self):
         """Shove scale for this control step, ramped if one was asked for.
@@ -1017,6 +1074,11 @@ class MujocoSandbagEnv:
                 # which is the geometry of being hit rather than the average
                 # geometry of the round.
                 **posture,
+                # Capture-point offset, m. Logged rather than priced for now:
+                # the dead zone has to be set from the distribution this
+                # policy actually produces, and the three previous attempts at
+                # guessing a posture band all turned into a standing tax.
+                "dcm": self._dcm_offset(agent),
                 # Share of the five reference frames whose pelvis target the
                 # self-crouch cap had to pull down. 1.0 means the policy still
                 # commands a standing pelvis and the whole posture is the

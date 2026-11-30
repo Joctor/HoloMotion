@@ -734,6 +734,28 @@ class OnPolicyRunner:
                     / max(float(self.env.lead_watch[row, 3]), 1.0),
                     "fall_lead_pelvis_m": float(self.env.lead_watch[row, 2])
                     / max(float(self.env.lead_watch[row, 3]), 1.0),
+                    # Signed torso pitch at the crossing: positive is forward.
+                    # Face first means it leaned into its own punch, backwards
+                    # means something moved it, and the two have opposite
+                    # fixes. The window is not used here on purpose -- the
+                    # sign at the crossing is the state that lost the round.
+                    "fall_lead_pitch_deg": float(self.env.lead_watch[row, 4])
+                    / max(float(self.env.lead_watch[row, 3]), 1.0),
+                    # Peak capture-point offset over that window, not the value
+                    # at the crossing: once the body is horizontal the
+                    # pendulum height has collapsed and the offset describes
+                    # where it landed, not where it was doomed. Standing at
+                    # 0.7 m with a 0.15 m support half-width, 0.30 m of offset
+                    # is already unrecoverable; read this against
+                    # ``dcm_offset_m`` below, which is the same quantity
+                    # averaged over the whole round.
+                    "fall_lead_dcm_m": float(self.env.lead_watch[row, 5])
+                    / max(float(self.env.lead_watch[row, 3]), 1.0),
+                    # Peak impulse *taken* in the 0.5 s before the crossing.
+                    # A fall a third of a second after a clean hit and a fall
+                    # with nothing near it are different diseases.
+                    "fall_lead_hit_ns": float(self.env.lead_watch[row, 6])
+                    / max(float(self.env.lead_watch[row, 3]), 1.0),
                     # Official score kept per episode, so a run that trades
                     # points for contact or falls shows up immediately.
                     "score": mean_valid(metrics.get("score", empty)),
@@ -823,6 +845,19 @@ class OnPolicyRunner:
                     # otherwise be invisible until the exchange numbers move).
                     "pelvis_h": mean_valid(metrics.get("pelvis_h", empty)),
                     "tilt_deg": mean_valid(metrics.get("tilt_deg", empty)),
+                    # Signed, so the two failures stay apart: positive is
+                    # forward. ``tilt_deg`` averages both directions to the
+                    # same number and a fighter that leans 10 deg back half
+                    # the time looks identical to a stable one.
+                    "pitch_deg": mean_valid(metrics.get("pitch_deg", empty)),
+                    # Capture-point offset: com + com_vel / sqrt(g/h), from the
+                    # ankle midpoint. The mean says what the typical stance
+                    # costs, the max says whether the round ever got inside the
+                    # window where a fall is already decided. It is the only
+                    # logged quantity that leads the fall instead of following
+                    # it, so it is the one to price if it separates at all.
+                    "dcm_offset_m": mean_valid(metrics.get("dcm", empty)),
+                    "dcm_max_m": max_valid(metrics.get("dcm", empty)),
                     "opponent_pelvis_h": mean_valid(
                         self.env.metrics.get(mirror, {}).get(
                             "pelvis_h", empty

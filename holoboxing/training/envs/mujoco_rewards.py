@@ -446,9 +446,18 @@ def terms(
             # the policy bought points with it: 0.061 falls per round (one in
             # sixteen) at update 158, each one a self-inflicted KO because the
             # opponent is a statue and cannot have caused it. -1200 makes the
-            # event cost 24, roughly a full round of income, which is what it
-            # costs in a match.
-            -1200.0,
+            # event cost 24, which was "roughly a full round of income" when
+            # this was written and is no longer: the resumed run scores 144 per
+            # round, so the event costs 6.6 and the round's KO confirmation
+            # another 6.0, i.e. falling is an 8.8% expense and the policy keeps
+            # buying points with it (0.25 falls per round, `fallen_fraction`
+            # 0.0096 and flat over 45 updates). The price has to be read
+            # against the income it competes with, not set once: -6000 makes
+            # one fall cost 120, about five sixths of a round's scoring, which
+            # restores the proportion -400 used to have. If this does not move
+            # `fallen_fraction`, the policy is not buying falls and the
+            # remaining explanations are mechanical, not economic.
+            -6000.0,
             rewards.fall_enter_penalty,
             dict(asset_cfg=own),
         ),

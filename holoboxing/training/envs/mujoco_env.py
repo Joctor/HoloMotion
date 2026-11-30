@@ -320,34 +320,48 @@ class MujocoSandbagEnv:
         self.ko_watch = torch.zeros((2, 2), dtype=torch.float64)
         self.round_watch = 0.0
         # Precursor rings: the last ``lead_steps`` samples of torso tilt, chest
-        # gap and pelvis height for both fighters. A knockout fires three
-        # seconds *after* the mistake (``ko_confirmation_s``), so the posture
-        # on the KO step describes the floor rather than the cause; these rings
-        # are read at the crossing, where the cause still exists.
-        self.lead_steps = 25
+        # gap, pelvis height, impulse and capture point for both fighters. A
+        # knockout fires three seconds *after* the mistake
+        # (``ko_confirmation_s``), so the posture on the KO step describes the
+        # floor rather than the cause.
+        #
+        # The ring is 1.5 s long but the extrema are still read over the last
+        # 0.5 s (``lead_fast``), so the columns that already exist keep the
+        # meaning they had when this was a 25-step ring. The extra length is
+        # there to answer the one question a 0.5 s window cannot: whether the
+        # capture point was already out a second before the body went, or
+        # whether the whole excursion started from a normal stance. A fall is
+        # over in half a second -- measured, pelvis 0.71 -> 0.26 in 25 steps --
+        # so reading the window the fall happens in says nothing about what
+        # preceded it.
+        self.lead_steps = 75
+        self.lead_fast = 25
         self.lead_tilt = torch.zeros((2, worlds, self.lead_steps), device=device)
         self.lead_gap = torch.zeros_like(self.lead_tilt)
         self.lead_pelvis = torch.zeros_like(self.lead_tilt)
-        # Impulse *taken* over the same window. A fall 0.4 s after a hit and a
-        # fall with no hit at all need opposite fixes -- brace against impact
-        # versus stop leaning out -- and the average impulse of the round
-        # cannot tell them apart because hits are sparse.
+        # Impulse *taken* and *dealt* over the same window. A fall 0.4 s after
+        # a hit, a fall 0.4 s after throwing, and a fall with neither need
+        # three different fixes -- brace, retract, or rebalance -- and the
+        # average impulse of the round cannot tell them apart because hits are
+        # sparse. The two sides are separate columns because the punch that
+        # costs a fighter its balance is usually its own.
         self.lead_hit = torch.zeros_like(self.lead_tilt)
+        self.lead_dealt = torch.zeros_like(self.lead_tilt)
         # Capture-point offset over the same window. Sampled as a ring rather
         # than read at the crossing, because by then the body is horizontal,
         # the pendulum height has collapsed and the offset has stopped meaning
         # anything: the question is whether the capture point was already
-        # outside support half a second *before* the body went. Read at the
-        # crossing it would answer a different question -- how far the corpse
-        # landed from the feet.
+        # outside support before the body went. Read at the crossing it would
+        # answer a different question -- how far the corpse landed from the
+        # feet.
         self.lead_dcm = torch.zeros_like(self.lead_tilt)
         # [role, 0..2] running sums of the window extrema over entries,
-        # [role, 3] number of entries they were averaged over, [role, 4..5]
-        # pitch (signed, at the crossing) and capture-point peak (over the
-        # window), [role, 6] impulse taken over the window. Sums rather than
+        # [role, 3] number of entries they were averaged over, [role, 4..8]
+        # pitch at the crossing, capture-point peak, impulse taken, impulse
+        # dealt, and the capture point one second earlier. Sums rather than
         # means so a resume restarts the average instead of freezing it.
         self.lead_watch = torch.zeros(
-            (2, 7), dtype=torch.float64, device=device
+            (2, 9), dtype=torch.float64, device=device
         )
         self.actor_noise = ActorObservationNoise(device, seed)
         self.generator = torch.Generator(device=device).manual_seed(seed)
@@ -804,16 +818,18 @@ class MujocoSandbagEnv:
         return low, fallen
 
     def _record_lead_window(self):
-        """What the 0.5 s before a fall looked like, as running means.
+        """What the second and a half before a fall looked like, as means.
 
         The KO counters say how often a round ends on the floor; they cannot
-        say why, and the three candidates need opposite fixes. A high
-        ``lead_tilt`` is a fighter leaning into its own punch -- fix the
-        retreat or the action rate. A small ``lead_gap`` is being worked at
-        chest range -- fix contact. A low ``lead_pelvis`` is a body that
-        squatted itself under the line rather than toppling -- fix the stance.
-        The window ends at the crossing (``fall_entered``), not at the KO,
-        because the KO is three seconds late by construction.
+        say why, and the candidates need opposite fixes. A high ``lead_tilt``
+        is a fighter leaning into its own punch -- fix the retreat or the
+        action rate. A small ``lead_gap`` is being worked at chest range -- fix
+        contact. A low ``lead_pelvis`` is a body that squatted itself under the
+        line rather than toppling -- fix the stance. And the two impulse
+        columns separate a fall caused by an incoming hit from one caused by
+        the fighter's own punch, which the round average cannot do because
+        hits are sparse. The window ends at the crossing (``fall_entered``),
+        not at the KO, because the KO is three seconds late by construction.
 
         Each ring is refilled with the current sample when a world starts an
         episode, so a fall in its first half second averages its own stance
@@ -825,6 +841,7 @@ class MujocoSandbagEnv:
             pelvis = torch.stack([self.metrics[a]["pelvis_h"] for a in AGENTS])
             pitch = torch.stack([self.metrics[a]["pitch_deg"] for a in AGENTS])
             dcm = torch.stack([self.metrics[a]["dcm"] for a in AGENTS])
+            dealt = torch.stack([self.metrics[a]["impulse"] for a in AGENTS])
             # What each fighter *took*: role 0 reads the other row's impulse.
             taken = torch.stack(
                 [
@@ -842,6 +859,7 @@ class MujocoSandbagEnv:
             (self.lead_gap, gap),
             (self.lead_pelvis, pelvis),
             (self.lead_hit, taken),
+            (self.lead_dealt, dealt),
             (self.lead_dcm, dcm),
         ):
             ring.copy_(torch.roll(ring, 1, dims=-1))
@@ -851,13 +869,33 @@ class MujocoSandbagEnv:
         if not bool(entered.any()):
             return
         hit = entered.t().to(torch.float64)
-        self.lead_watch[:, 0] += (self.lead_tilt.max(-1).values * hit).sum(1)
-        self.lead_watch[:, 1] += (self.lead_gap.min(-1).values * hit).sum(1)
-        self.lead_watch[:, 2] += (self.lead_pelvis.min(-1).values * hit).sum(1)
+        fast = slice(0, self.lead_fast)
+        self.lead_watch[:, 0] += (
+            self.lead_tilt[..., fast].max(-1).values * hit
+        ).sum(1)
+        self.lead_watch[:, 1] += (
+            self.lead_gap[..., fast].min(-1).values * hit
+        ).sum(1)
+        self.lead_watch[:, 2] += (
+            self.lead_pelvis[..., fast].min(-1).values * hit
+        ).sum(1)
         self.lead_watch[:, 3] += hit.sum(1)
         self.lead_watch[:, 4] += (pitch * hit).sum(1)
-        self.lead_watch[:, 5] += (self.lead_dcm.max(-1).values * hit).sum(1)
-        self.lead_watch[:, 6] += (self.lead_hit.max(-1).values * hit).sum(1)
+        self.lead_watch[:, 5] += (
+            self.lead_dcm[..., fast].max(-1).values * hit
+        ).sum(1)
+        self.lead_watch[:, 6] += (
+            self.lead_hit[..., fast].max(-1).values * hit
+        ).sum(1)
+        self.lead_watch[:, 7] += (
+            self.lead_dealt[..., fast].max(-1).values * hit
+        ).sum(1)
+        # One second before the crossing, in the same sample where everything
+        # else is read at the crossing itself. If this is already normal stance
+        # (a capture point well inside the base) the excursion is genuinely
+        # sudden and no dense reward inside the credit horizon can see it
+        # coming; if it is already out, the drift is slow enough to price.
+        self.lead_watch[:, 8] += (self.lead_dcm[:, :, 50] * hit).sum(1)
 
     def _nonfinite_worlds(self, values):
         invalid = nonfinite_rows(values, self.num_envs, self.device)
@@ -890,7 +928,21 @@ class MujocoSandbagEnv:
         floor = self.physics.floor_height
         up = torch.zeros_like(body.body_quat_w[:, POSTURE_TORSO, :3])
         up[:, 2] = 1.0
-        axis = quat_apply_wxyz(body.body_quat_w[:, POSTURE_TORSO], up)
+        quat = body.body_quat_w[:, POSTURE_TORSO]
+        axis = quat_apply_wxyz(quat, up)
+        # Pitch and roll have to be measured against the direction the fighter
+        # is facing, not against world x. The worlds do not share a heading --
+        # the fighters turn as they circle -- so a world-frame pitch is the
+        # mean of +15 and -12 deg, and it reads as 2 deg of lean no matter what
+        # the bodies are doing. That is how a population standing at 16 deg of
+        # tilt reported 4 deg of pitch and 3 deg of roll in the same sample.
+        forward = torch.zeros_like(up)
+        forward[:, 0] = 1.0
+        facing = quat_apply_wxyz(quat, forward)
+        heading = torch.atan2(facing[:, 1], facing[:, 0])
+        cos, sin = heading.cos(), heading.sin()
+        fx = cos * axis[:, 0] + sin * axis[:, 1]
+        fy = -sin * axis[:, 0] + cos * axis[:, 1]
         return {
             "pelvis_h": body.body_pos_w[:, POSTURE_PELVIS, 2] - floor,
             "torso_h": body.body_pos_w[:, POSTURE_TORSO, 2] - floor,
@@ -901,17 +953,20 @@ class MujocoSandbagEnv:
             # failures: a torso that crossed the line face first was leaning
             # into its own punch, one that went over backwards was moved by
             # something it did not start. Positive is forward (+x).
-            "pitch_deg": torch.rad2deg(torch.atan2(axis[:, 0], axis[:, 2])),
+            "pitch_deg": torch.rad2deg(torch.atan2(fx, axis[:, 2])),
             # The other signed component. ``tilt_deg`` cannot say whether the
             # lean is forward or sideways, and the two have different support
             # behind them; a body whose tilt is 17 deg while its pitch is 2 deg
             # is leaning sideways, which for a narrow base is the fatal one.
-            "roll_deg": torch.rad2deg(torch.atan2(axis[:, 1], axis[:, 2])),
+            "roll_deg": torch.rad2deg(torch.atan2(fy, axis[:, 2])),
+            # Kept so the capture-point split can be expressed in the same
+            # frame; world axes would reintroduce the cancellation above.
+            "heading": heading,
             "hip_pitch": body.joint_pos[:, list(POSTURE_HIP)].mean(-1),
             "knee": body.joint_pos[:, list(POSTURE_KNEE)].mean(-1),
         }
 
-    def _dcm_split(self, agent):
+    def _dcm_split(self, agent, heading):
         """Capture-point offset, split into its forward and lateral parts.
 
         The linear inverted pendulum says a body is doomed when
@@ -928,6 +983,10 @@ class MujocoSandbagEnv:
         the lateral term against -- ``com_support`` charges an isotropic 0.22 m
         free radius regardless of how narrow the actual base is.
 
+        Split by the fighter's ``heading``, not by world axes: the worlds do
+        not share a facing, so a world-frame lateral mean cancels the two sides
+        against each other and reports a stance nobody is standing in.
+
         Returns ``(total, lateral, forward, stance_width, lateral_ratio)``.
         """
         body = self.scene[agent]
@@ -943,8 +1002,9 @@ class MujocoSandbagEnv:
         omega = (9.81 / height).sqrt()
         dcm = com[:, :2] + body.data.root_lin_vel_w[:, :2] / omega[:, None]
         offset = dcm - support
-        lateral = offset[:, 1].abs()
-        forward = offset[:, 0].abs()
+        cos, sin = heading.cos(), heading.sin()
+        lateral = (sin * offset[:, 0] - cos * offset[:, 1]).abs()
+        forward = (cos * offset[:, 0] + sin * offset[:, 1]).abs()
         # Ratio rather than a boolean: 1.0 means the capture point sits exactly
         # over the edge of the base, and the round is a coin toss from there.
         # The floor keeps a feet-together sample from exploding the average.
@@ -1049,7 +1109,9 @@ class MujocoSandbagEnv:
             gap = torso_gap(self, agent)
             conceded = self.scorer.step_points[1 - index].float()
             posture = self._posture(agent)
-            dcm, dcm_lat, dcm_fwd, stance_w, lat_ratio = self._dcm_split(agent)
+            dcm, dcm_lat, dcm_fwd, stance_w, lat_ratio = self._dcm_split(
+                agent, posture["heading"]
+            )
             self.metrics[agent] = {
                 "fallen": low[:, index],
                 "score": self.scorer.points[index].clone(),

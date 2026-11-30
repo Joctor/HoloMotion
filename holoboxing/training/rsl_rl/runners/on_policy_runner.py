@@ -756,6 +756,20 @@ class OnPolicyRunner:
                     # with nothing near it are different diseases.
                     "fall_lead_hit_ns": float(self.env.lead_watch[row, 6])
                     / max(float(self.env.lead_watch[row, 3]), 1.0),
+                    # The same for the fighter's own glove. A cross that puts
+                    # the shoulder past the front foot unbalances the thrower,
+                    # not the thrown-at; if this column is the one that is high,
+                    # the fall is self-inflicted and the fix is the retract,
+                    # not the balance term.
+                    "fall_lead_dealt_ns": float(self.env.lead_watch[row, 7])
+                    / max(float(self.env.lead_watch[row, 3]), 1.0),
+                    # Capture point one second before the crossing. Read
+                    # against ``dcm_offset_m``: if it is the same, the fall
+                    # began from a normal stance -- a genuine half-second event
+                    # no dense term inside the credit horizon can price -- and
+                    # the exam or the body has to change instead.
+                    "fall_lead_dcm_1s_m": float(self.env.lead_watch[row, 8])
+                    / max(float(self.env.lead_watch[row, 3]), 1.0),
                     # Official score kept per episode, so a run that trades
                     # points for contact or falls shows up immediately.
                     "score": mean_valid(metrics.get("score", empty)),

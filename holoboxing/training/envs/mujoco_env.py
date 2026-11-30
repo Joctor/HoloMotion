@@ -107,6 +107,13 @@ POSTURE_KNEE = (
 NOMINAL_HIP_PITCH = NOMINAL[POSTURE_HIP[0]]
 NOMINAL_KNEE = NOMINAL[POSTURE_KNEE[0]]
 
+# Steps below the fall line before climbing back out counts as a recovery.
+# 10 steps is 0.2 s: a single-step dip and bounce is the body wobbling over the
+# boundary, not a fall, and paying for it would fund the wobble. The official
+# window is 3 s (150 steps), so anything in between is time the referee is
+# still counting and the table was previously paying nothing for.
+RECOVERY_MIN_STEPS = 10
+
 CRITIC_BODIES = [
     "pelvis",
     "left_hip_roll_link",
@@ -190,6 +197,9 @@ class MujocoSandbagEnv:
         self_crouch=0.0,
         self_crouch_back=0.0,
         self_crouch_base=0.71,
+        push_scale=1.0,
+        push_ramp=0,
+        push_floor=0.5,
         balance_exponent=2.0,
         shaping_scale=1.0,
         match_bonus=0.0,
@@ -284,6 +294,12 @@ class MujocoSandbagEnv:
         self.fall_entered = torch.zeros(
             (worlds, 2), dtype=torch.bool, device=device
         )
+        # The other half of the same event: crossed back *up* through the line
+        # after having been below it. See RECOVERY_MIN_STEPS for why it needs a
+        # minimum dwell time rather than firing on any upward crossing.
+        self.recovered = torch.zeros(
+            (worlds, 2), dtype=torch.bool, device=device
+        )
         self.ko_signal = torch.zeros((worlds, 2), device=device)
         self.actor_noise = ActorObservationNoise(device, seed)
         self.generator = torch.Generator(device=device).manual_seed(seed)
@@ -351,7 +367,56 @@ class MujocoSandbagEnv:
                     )
                 )
         self.lower = CommonLower(self, self.controllers, AGENTS)
+        # Shove amplitude, as a fraction of the fixed recipe below. It is a
+        # dial rather than a curriculum on purpose: the fall rate is measured
+        # per shove (``fallen_fraction`` against 2048/2 shoves per second), so
+        # running the same weights at 0.0 / 0.5 / 1.0 separates "the policy
+        # cannot balance" from "the shoves are too big for anybody", and the
+        # latter is not something the actor can fix by learning. 0 disables
+        # the impulse entirely, which is the clean readout a match wants.
+        self.push_scale = float(push_scale)
+        if not 0.0 <= self.push_scale <= 3.0:
+            raise ValueError(
+                f"push scale must lie in [0, 3], got {self.push_scale}"
+            )
+        # A constant shove is a fixed exam, and a fighter that has never
+        # balanced under a small one cannot pass it: the immediate question
+        # when a run falls twice a round is whether the impulse is simply past
+        # what anybody can absorb, and a constant answers that only by being
+        # re-run at a second value. A ramp answers it inside one run -- the
+        # same weights are measured against a shove that grows until it
+        # breaks, so the breaking amplitude is a number instead of a guess.
+        # ``push_ramp`` 0 keeps the old behaviour exactly.
+        self.push_ramp = int(push_ramp)
+        if self.push_ramp < 0:
+            raise ValueError(f"push ramp must be >= 0, got {self.push_ramp}")
+        self.push_floor = float(push_floor)
+        if not 0.0 <= self.push_floor <= 1.0:
+            raise ValueError(
+                f"push floor must lie in [0, 1], got {self.push_floor}"
+            )
+        # Set on the first step that reads it, so a resumed run ramps from
+        # where it was resumed rather than from update zero.
+        self.push_ramp_start = None
         self.next_push = self.uniform((worlds, 2), 1.0, 3.0)
+        # Steps since the last shove actually applied, per fighter, and the
+        # outcome counts that turn it into a verdict. A shove is a velocity
+        # impulse, so a fall it causes lands inside the ~0.5 s the centre of
+        # mass needs to travel the 0.22 m to the edge of support; shoves
+        # arrive every 1-3 s, so a fall with no causal link still lands in
+        # that window 25% of the time. The window and the baseline are the
+        # same number, which is what makes the ratio readable from one run
+        # instead of an A/B -- and it is the only way to tell "the shove put
+        # it over" from "it put itself over while punching", because both
+        # show up as the same ``fall_entered`` event.
+        self.push_age = torch.full(
+            (worlds, 2), 10**6, dtype=torch.long, device=device
+        )
+        # [role, 0] falls, [role, 1] falls within 25 steps of a shove,
+        # [role, 2] within 50, [role, 3] climbs back out. float64 because these
+        # are counts over a whole run and int64 overflow is not worth thinking
+        # about.
+        self.fall_watch = torch.zeros((2, 4), dtype=torch.float64)
         # Reward weights that anneal read this; the runner keeps it in step
         # with its own update counter so a resumed run continues the schedule.
         self.shaping_iteration = 0
@@ -607,8 +672,12 @@ class MujocoSandbagEnv:
         self.episode_length_buf[ids] = 0
         self.fall_started[ids] = -1
         self.fall_entered[ids] = False
+        self.recovered[ids] = False
         self.ko_signal[ids] = 0
         self.next_push[ids] = self.uniform((len(ids), 2), 1.0, 3.0)
+        # A fresh episode has no shove behind it, and must not be counted as
+        # one -- otherwise every opening fall would be booked as shove-caused.
+        self.push_age[ids] = 10**6
 
     def reset(self):
         self.common_step_counter = 0
@@ -642,6 +711,17 @@ class MujocoSandbagEnv:
         # A fighter that was upright last step and is below the line now just
         # entered the danger zone; the confirmed KO comes three seconds later.
         self.fall_entered.copy_(low & (self.fall_started < 0))
+        # The mirror image, read off the *previous* ``fall_started``: already
+        # below the line, above it now, and below it long enough to have been
+        # a fall. This is the only event in the table that pays for the three
+        # seconds between hitting the floor and the KO, and it is why a policy
+        # that merely avoids the floor and one that can get up are no longer
+        # priced the same.
+        was_low = self.fall_started >= 0
+        below_for = step - self.fall_started.clamp_min(0)
+        self.recovered.copy_(
+            was_low & ~low & (below_for >= RECOVERY_MIN_STEPS)
+        )
         self.fall_started = torch.where(
             low,
             torch.where(self.fall_started < 0, step, self.fall_started),
@@ -654,6 +734,25 @@ class MujocoSandbagEnv:
             )
             >= scoring_config()["ko_confirmation_s"]
         )
+        # A fall enters the danger zone once, so ``fall_entered`` is an event
+        # and the histogram below is over events, not over steps. The 25/50
+        # step windows are 0.5 s and 1.0 s: the first is how long a 0.5 m/s
+        # impulse needs to walk the centre of mass to the edge of support, the
+        # second is the same plus a recovery attempt.
+        entering = self.fall_entered
+        if bool(entering.any()):
+            for role in range(2):
+                hit = entering[:, role]
+                self.fall_watch[role, 0] += float(hit.sum())
+                self.fall_watch[role, 1] += float(
+                    (hit & (self.push_age[:, role] <= 25)).sum()
+                )
+                self.fall_watch[role, 2] += float(
+                    (hit & (self.push_age[:, role] <= 50)).sum()
+                )
+                self.fall_watch[role, 3] += float(
+                    self.recovered[:, role].sum()
+                )
         return low, fallen
 
     def _nonfinite_worlds(self, values):
@@ -699,6 +798,26 @@ class MujocoSandbagEnv:
             "hip_pitch": body.joint_pos[:, list(POSTURE_HIP)].mean(-1),
             "knee": body.joint_pos[:, list(POSTURE_KNEE)].mean(-1),
         }
+
+    def _push_amplitude(self):
+        """Shove scale for this control step, ramped if one was asked for.
+
+        Read from ``shaping_iteration``, which the runner advances once per
+        update, so the ramp is a staircase in updates rather than a continuous
+        curve -- the shove level is a property of the exam, not of the step.
+        The start is taken on first use rather than at construction: a resumed
+        run would otherwise begin with ``iteration`` already past the ramp and
+        jump straight to full amplitude, which is the opposite of a curriculum.
+        """
+        if not self.push_ramp:
+            return self.push_scale
+        if self.push_ramp_start is None:
+            self.push_ramp_start = int(self.shaping_iteration)
+        done = int(self.shaping_iteration) - self.push_ramp_start
+        fraction = min(1.0, max(0.0, done / self.push_ramp))
+        return self.push_scale * (
+            self.push_floor + (1.0 - self.push_floor) * fraction
+        )
 
     def step(self, actions):
         physical = torch.stack([actions[a] for a in AGENTS], 1).flatten(0, 1)
@@ -860,20 +979,31 @@ class MujocoSandbagEnv:
         ids = done.nonzero().flatten()
         if len(ids):
             self._reset(ids)
+        self.push_age += 1
+        amplitude = self._push_amplitude()
         for role in range(len(AGENTS)):
             self.next_push[:, role] -= 0.02
             pushed = (self.next_push[:, role] <= 0).nonzero().flatten()
             if len(pushed):
-                extent = torch.tensor(
-                    [0.5, 0.5, 0.2, 0.52, 0.52, 0.78], device=self.device
-                )
-                delta_velocity_w = (
-                    self.uniform((len(pushed), 6), -1.0, 1.0) * extent
-                )
-                self.physics.push(pushed, role, delta_velocity_w)
+                # The clock is reset whether or not the shove is applied, so a
+                # disabled dial cannot turn into "try every step".
                 self.next_push[pushed, role] = self.uniform(
                     (len(pushed),), 1.0, 3.0
                 )
+                if amplitude:
+                    extent = torch.tensor(
+                        [0.5, 0.5, 0.2, 0.52, 0.52, 0.78],
+                        device=self.device,
+                    )
+                    delta_velocity_w = (
+                        self.uniform((len(pushed), 6), -1.0, 1.0)
+                        * extent
+                        * amplitude
+                    )
+                    self.physics.push(pushed, role, delta_velocity_w)
+                    # Only a shove that was actually applied restarts the
+                    # clock the fall statistics are measured against.
+                    self.push_age[pushed, role] = 0
         observations = self._read(done)
         bad_observation = self._nonfinite_worlds(observations)
         if bool(bad_observation.any()):

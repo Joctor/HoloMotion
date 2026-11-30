@@ -662,12 +662,41 @@ class OnPolicyRunner:
                 empty = torch.zeros_like(done, dtype=torch.float32)
                 mirror = AGENTS[1] if agent == AGENTS[0] else AGENTS[0]
                 rewards[agent] = reward
+                # Share of this role's falls that landed within 0.5 s / 1.0 s
+                # of a shove. Shoves arrive every 1-3 s, so the no-link
+                # baseline is 25% / 50%: ~25% says the shoves are not what puts
+                # it over and its own centre of mass is, ~60%+ says the impulse
+                # is. A running total for the whole process, not a window --
+                # read it after a few hundred updates, and treat 0 falls as
+                # "no evidence" rather than "no shoves".
+                def fall_share(column):
+                    total = float(self.env.fall_watch[role, 0])
+                    if not total:
+                        return 0.0
+                    return float(self.env.fall_watch[role, column]) / total
+
                 values = {
                     "task_reward": mean_valid(task_rewards[agent]),
                     "style_reward": mean_valid(style),
                     "done_fraction": mean_valid(done.float()),
                     "fallen_fraction": mean_valid(
                         metrics.get("fallen", empty).float()
+                    ),
+                    "fall_near_push": mean_valid(
+                        torch.full_like(done, fall_share(1), dtype=torch.float32)
+                    ),
+                    "fall_near_push_1s": mean_valid(
+                        torch.full_like(done, fall_share(2), dtype=torch.float32)
+                    ),
+                    # Share of this role's falls that climbed back over the
+                    # line. This is the column the recovery reward is trying
+                    # to move, and the one number that separates "learned not
+                    # to fall" from "learned to get up": a run that halves
+                    # falls and leaves this flat has bought avoidance, not
+                    # resilience, and the 22% of entries that still end in a
+                    # KO are untouched.
+                    "fall_recovery": mean_valid(
+                        torch.full_like(done, fall_share(3), dtype=torch.float32)
                     ),
                     # Official score kept per episode, so a run that trades
                     # points for contact or falls shows up immediately.

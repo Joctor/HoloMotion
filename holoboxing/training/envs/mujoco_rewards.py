@@ -452,6 +452,16 @@ def terms(
             rewards.fall_enter_penalty,
             dict(asset_cfg=own),
         ),
+        # No get-up term. A reward here was the obvious next line -- the table
+        # prices going down and not coming back -- and it is the wrong lever
+        # for this body: the action is a 225D *standing* reference (pelvis and
+        # four extremities, 5 frames ahead), and the lower controller is a
+        # tracker trained to follow it from a support phase. There is no
+        # segment in that representation for "plant a hand and push", so the
+        # gradient has nowhere to land. ``fall_recovery`` in the log measures
+        # exactly this: how often a fall ends without a knockout. If it ever
+        # reads above zero the capability exists and a weight is worth adding;
+        # while it is zero, the only affordable answer is not to fall.
         # --- Regularisers ---
         # chain_scale 0.05: the smoother must not be able to outbid a punch. At
         # 1.0 this term read -0.0092 per step while a fully saturated

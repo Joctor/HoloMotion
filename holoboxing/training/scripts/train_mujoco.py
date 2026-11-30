@@ -131,6 +131,9 @@ def train(args, config, *, time_budget=None):
         self_crouch_base=float(
             getattr(args, "self_crouch_base", 0.71) or 0.71
         ),
+        push_scale=float(getattr(args, "push_scale", 1.0)),
+        push_ramp=int(getattr(args, "push_ramp", 0) or 0),
+        push_floor=float(getattr(args, "push_floor", 0.5)),
         balance_exponent=float(getattr(args, "balance_exponent", 2.0) or 2.0),
         shaping_scale=float(getattr(args, "shape_scale", 1.0)),
         match_bonus=float(getattr(args, "match_bonus", 0.0)),
@@ -175,6 +178,16 @@ def train(args, config, *, time_budget=None):
                 "self_crouch": env.self_crouch.depth,
                 "self_crouch_back": env.self_crouch.back,
                 "self_crouch_mode": env.self_crouch.mode,
+                # Half of the fall story: the shove recipe is fixed in code,
+                # so this scalar is the only record of what the run actually
+                # had to stand up against.
+                "push_scale": env.push_scale,
+                # Non-zero means the shove the run actually saw at the end is
+                # `push_scale` but the one it learned on started at
+                # `push_scale * push_floor`. A fall rate read against a ramped
+                # run without this number is not comparable to a constant one.
+                "push_ramp": env.push_ramp,
+                "push_floor": env.push_floor,
                 # The number to hold `ego/pelvis_h` against. If the readout
                 # settles anywhere else, either the legs ran out of travel or
                 # `--self-crouch-base` is not this checkpoint's stance.
@@ -223,6 +236,20 @@ def train(args, config, *, time_budget=None):
                 # is never varied between trainer and readout.
                 self_crouch_back=env.self_crouch.back,
                 self_crouch_base=env.self_crouch.base,
+                # The readout keeps the shove level by default, so exchange
+                # stays on the same yardstick as every archived eval. Pass
+                # --eval-push-scale 0 to ask the narrower question: does the
+                # policy fall on its own, with nothing pushing it?
+                push_scale=(
+                    env.push_scale
+                    if getattr(args, "eval_push_scale", None) is None
+                    else float(args.eval_push_scale)
+                ),
+                # No ramp on the readout, ever: a yardstick that grows during
+                # the run cannot be compared to the eval before it, and the
+                # point of measuring at the full amplitude is to see what the
+                # curriculum actually bought. ``push_ramp`` stays at its 0
+                # default here on purpose.
                 balance_exponent=float(
                     getattr(args, "balance_exponent", 2.0) or 2.0
                 ),

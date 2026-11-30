@@ -379,6 +379,61 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
+        "--push-scale",
+        type=float,
+        default=1.0,
+        help=(
+            "multiply the periodic shove impulse by this (1 = the recipe "
+            "every archived run used, 0 = no shoves). The shove arrives every "
+            "1-3 s per fighter with up to 0.5 m/s of linear and 0.5-0.78 "
+            "rad/s of angular velocity, and it is applied in eval too, so it "
+            "is the one disturbance that can make a fighter fall with nothing "
+            "wrong with its boxing. Read the fall rate against it: at 2048 "
+            "worlds there are ~1024 shoves per second, so fallen_fraction "
+            "divided by that is the per-shove fall probability. 0 answers "
+            "'does it fall on its own', 0.5 answers 'is the size the "
+            "problem', 1 keeps the archived yardstick."
+        ),
+    )
+    parser.add_argument(
+        "--eval-push-scale",
+        type=float,
+        default=None,
+        help=(
+            "shove scale for the eval simulator (default: same as "
+            "--push-scale). Pass 0 to measure balance with no disturbance at "
+            "all; exchange is no longer comparable to an archived run at that "
+            "point, so read it next to eval/resets, which is."
+        ),
+    )
+    parser.add_argument(
+        "--push-ramp",
+        type=int,
+        default=0,
+        help=(
+            "grow the shove from push-scale*push-floor up to push-scale in "
+            "this many updates, counted from the update this run was resumed "
+            "at (0 = constant, the archived recipe). Use it when the question "
+            "is 'how big a shove can this body take' rather than 'can it "
+            "box': a "
+            "constant full-amplitude shove from step zero is an exam the "
+            "fighter has never practised for, and its fall rate then measures "
+            "the exam rather than the skill. The eval simulator is never "
+            "ramped -- the readout has to stay on one yardstick."
+        ),
+    )
+    parser.add_argument(
+        "--push-floor",
+        type=float,
+        default=0.5,
+        help=(
+            "amplitude the ramp starts at, as a fraction of --push-scale "
+            "(default 0.5). 0 makes the first updates shove-free, which is "
+            "only useful as a control: with nothing pushing, the fall rate "
+            "measures the policy's own balance and nothing else."
+        ),
+    )
+    parser.add_argument(
         "--reset-lr",
         type=float,
         default=None,
@@ -546,6 +601,21 @@ def main(argv=None):
         )
     if args.self_crouch_back and not args.self_crouch:
         parser.error("--self-crouch-back has no meaning without --self-crouch")
+    if not 0.0 <= args.push_scale <= 3.0:
+        parser.error("--push-scale must lie in [0, 3]")
+    if args.push_ramp < 0:
+        parser.error("--push-ramp must be >= 0 updates")
+    if not 0.0 <= args.push_floor <= 1.0:
+        parser.error("--push-floor must lie in [0, 1]")
+    if args.push_ramp and not args.push_scale:
+        # A ramp from 0 to 0 never leaves the ground: it reads as a curriculum
+        # in the log and is a no-op in the simulator.
+        parser.error("--push-ramp has nothing to ramp with --push-scale 0")
+    if args.eval_push_scale is not None:
+        if not args.eval_interval:
+            parser.error("--eval-push-scale requires --eval-interval")
+        if not 0.0 <= args.eval_push_scale <= 3.0:
+            parser.error("--eval-push-scale must lie in [0, 3]")
     if args.reset_lr is not None and not args.resume:
         parser.error("--reset-lr only applies to --resume")
     if args.pool_reset and not args.resume:

@@ -913,6 +913,16 @@ class OnPolicyRunner:
                     "stance_d_m": mean_valid(metrics.get("stance_d", empty)),
                     "dcm_lat_m": mean_valid(metrics.get("dcm_lat", empty)),
                     "dcm_fwd_m": mean_valid(metrics.get("dcm_fwd", empty)),
+                    # ``dcm_lat == com_lat + v_lat / omega``, so these four are
+                    # the same two numbers split into lean and motion. Read them
+                    # together: a lateral DCM of 0.14 m that is 0.10 m of roll
+                    # and 0.04 m of sideways drift is a stance problem, while
+                    # 0.05 and 0.09 is a stepping problem, and pricing the sum
+                    # is the only way to get both wrong at once.
+                    "com_lat_m": mean_valid(metrics.get("com_lat", empty)),
+                    "com_fwd_m": mean_valid(metrics.get("com_fwd", empty)),
+                    "v_lat_mps": mean_valid(metrics.get("v_lat", empty)),
+                    "v_fwd_mps": mean_valid(metrics.get("v_fwd", empty)),
                     "dcm_lat_ratio": mean_valid(
                         metrics.get("dcm_lat_ratio", empty)
                     ),
@@ -1097,6 +1107,15 @@ class OnPolicyRunner:
                 scaled[f"{role}/dcm_frac_over_{tag}"] = (
                     hits / alive if alive > 1e-9 else 0.0
                 )
+            # Same idea for the lateral ratio, but the denominator is the
+            # double-support steps: with one foot in the air the half-width it
+            # divides by is a single ankle, so the column would report the
+            # geometry of stepping rather than the geometry of leaning.
+            ds_ratio = scaled.pop(f"{role}/dcm_ratio_ds_num", 0.0)
+            ds_steps = scaled.pop(f"{role}/double_support", 0.0)
+            scaled[f"{role}/dcm_lat_ratio_ds"] = (
+                ds_ratio / ds_steps if ds_steps > 1e-9 else 0.0
+            )
             # Fraction of world-steps with a real contact (>0.5 N*s). Paired
             # with pts_round it gives the hit rate directly: one point per
             # how many touches.

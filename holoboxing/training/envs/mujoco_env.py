@@ -1051,10 +1051,23 @@ class MujocoSandbagEnv:
         # over the edge of the base, and the round is a coin toss from there.
         # The floor keeps a feet-together sample from exploding the average.
         ratio = lateral / (0.5 * width).clamp_min(0.02)
+        # ``dcm`` is ``com + v / omega``, so the offset decomposes exactly into
+        # a static part (where the mass is over the base) and a velocity part
+        # (where it is going). Logged apart because they call for opposite
+        # fixes: a static offset is a stance the policy holds and only a
+        # reference change removes, while the velocity term is a fighter that
+        # keeps stepping and disappears the moment the steps stop. Pricing
+        # their sum charges for walking.
+        com_offset = com[:, :2] - support
+        velocity = body.data.root_lin_vel_w[:, :2]
         return {
             "total": offset.norm(dim=-1),
             "lateral": lateral,
             "forward": forward,
+            "com_lat": (sin * com_offset[:, 0] - cos * com_offset[:, 1]).abs(),
+            "com_fwd": (cos * com_offset[:, 0] + sin * com_offset[:, 1]).abs(),
+            "v_lat": (sin * velocity[:, 0] - cos * velocity[:, 1]).abs(),
+            "v_fwd": (cos * velocity[:, 0] + sin * velocity[:, 1]).abs(),
             "stance_w": width,
             "stance_d": depth,
             "ratio": ratio,
@@ -1164,6 +1177,7 @@ class MujocoSandbagEnv:
             # complement once, in the dtype of the numbers it multiplies, and
             # use it for every "ignore the steps that are already down" column.
             upright = (~low[:, index]).to(dcm["total"].dtype)
+            double = (dcm["lift"] <= 0.03).to(dcm["total"].dtype)
             self.metrics[agent] = {
                 "fallen": low[:, index],
                 "score": self.scorer.points[index].clone(),
@@ -1223,6 +1237,15 @@ class MujocoSandbagEnv:
                 "dcm": dcm["total"],
                 "dcm_lat": dcm["lateral"],
                 "dcm_fwd": dcm["forward"],
+                # The same two components without the 1/omega velocity term.
+                # ``dcm_lat == com_lat + v_lat / omega`` by construction, so the
+                # pair says whether the capture point is out because the body
+                # leans or because it is moving -- and only the first is
+                # something a standing reference can be tuned against.
+                "com_lat": dcm["com_lat"],
+                "com_fwd": dcm["com_fwd"],
+                "v_lat": dcm["v_lat"],
+                "v_fwd": dcm["v_fwd"],
                 "stance_w": dcm["stance_w"],
                 "stance_d": dcm["stance_d"],
                 "dcm_lat_ratio": dcm["ratio"],
@@ -1250,6 +1273,15 @@ class MujocoSandbagEnv:
                 # leaning against disappears.
                 "lift": dcm["lift"],
                 "single_support": (dcm["lift"] > 0.03).float(),
+                # The lateral ratio is only defined with two feet down: during
+                # single support the "base" is one ankle, the half-width goes
+                # to zero and the ratio measures the divide, not the lean. The
+                # run reports single support on 56% of steps, so the unmasked
+                # mean is mostly that artifact. Numerator and denominator are
+                # logged so the runner can divide over double-support steps
+                # only.
+                "dcm_ratio_ds_num": dcm["ratio"] * double,
+                "double_support": double,
                 # Share of the five reference frames whose pelvis target the
                 # self-crouch cap had to pull down. 1.0 means the policy still
                 # commands a standing pelvis and the whole posture is the

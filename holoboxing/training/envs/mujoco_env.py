@@ -368,10 +368,15 @@ class MujocoSandbagEnv:
         # pitch at the crossing, capture-point peak, impulse taken, impulse
         # dealt, and the capture point at five lags before the crossing
         # (0.25/0.5/0.75/1.0/2.0 s), [role, 13..14] the higher foot, over the
-        # window and at the crossing. Sums rather than means so a resume
-        # restarts the average instead of freezing it.
+        # window and at the crossing, [role, 15] the *signed* forward offset of
+        # the CoM at the crossing. Everything else in this window that says
+        # "forward" is an absolute value, so the ring could not tell a body
+        # falling towards the opponent from one falling away from it -- and the
+        # only signed number in the whole log was the trunk angle, which
+        # rotates the opposite way in a sit-down. Sums rather than means so a
+        # resume restarts the average instead of freezing it.
         self.lead_watch = torch.zeros(
-            (2, 15), dtype=torch.float64, device=device
+            (2, 16), dtype=torch.float64, device=device
         )
         self.actor_noise = ActorObservationNoise(device, seed)
         self.generator = torch.Generator(device=device).manual_seed(seed)
@@ -850,6 +855,9 @@ class MujocoSandbagEnv:
             gap = torch.stack([self.metrics[a]["gap"] for a in AGENTS])
             pelvis = torch.stack([self.metrics[a]["pelvis_h"] for a in AGENTS])
             pitch = torch.stack([self.metrics[a]["pitch_deg"] for a in AGENTS])
+            com_fwd = torch.stack(
+                [self.metrics[a]["com_fwd_signed"] for a in AGENTS]
+            )
             dcm = torch.stack([self.metrics[a]["dcm"] for a in AGENTS])
             lift = torch.stack([self.metrics[a]["lift"] for a in AGENTS])
             dealt = torch.stack([self.metrics[a]["impulse"] for a in AGENTS])
@@ -913,6 +921,11 @@ class MujocoSandbagEnv:
             self.lead_lift[..., fast].max(-1).values * hit
         ).sum(1)
         self.lead_watch[:, 14] += (lift * hit).sum(1)
+        # Signed, and at the crossing only: the trunk angle says the body is
+        # rotating backwards, this says where the mass actually is. If the two
+        # disagree, the fall is a sit-down -- hips forward, trunk back -- and
+        # the direction worth pricing is this one, not the angle.
+        self.lead_watch[:, 15] += (com_fwd * hit).sum(1)
 
     def _nonfinite_worlds(self, values):
         invalid = nonfinite_rows(values, self.num_envs, self.device)
@@ -1066,6 +1079,14 @@ class MujocoSandbagEnv:
             "forward": forward,
             "com_lat": (sin * com_offset[:, 0] - cos * com_offset[:, 1]).abs(),
             "com_fwd": (cos * com_offset[:, 0] + sin * com_offset[:, 1]).abs(),
+            # The same projection with its sign kept. ``pitch_deg`` is the only
+            # other signed quantity in the log and it describes the trunk, not
+            # the mass: a body whose hips drive forward while the trunk rocks
+            # back reads as "backwards" on the angle and "forwards" on the
+            # video, and both are correct. This is the one column that decides
+            # which of the two the reward should be watching, because it is
+            # exactly what ``lean_back`` is built on.
+            "com_fwd_signed": cos * com_offset[:, 0] + sin * com_offset[:, 1],
             "v_lat": (sin * velocity[:, 0] - cos * velocity[:, 1]).abs(),
             "v_fwd": (cos * velocity[:, 0] + sin * velocity[:, 1]).abs(),
             "stance_w": width,
@@ -1244,6 +1265,11 @@ class MujocoSandbagEnv:
                 # something a standing reference can be tuned against.
                 "com_lat": dcm["com_lat"],
                 "com_fwd": dcm["com_fwd"],
+                # Sign kept: positive is ahead of the ankle midpoint, negative
+                # behind. The absolute column above cannot answer "did the
+                # body go forward or back", which is the one thing a video and
+                # a log were disagreeing about.
+                "com_fwd_signed": dcm["com_fwd_signed"],
                 "v_lat": dcm["v_lat"],
                 "v_fwd": dcm["v_fwd"],
                 "stance_w": dcm["stance_w"],

@@ -1518,8 +1518,8 @@ def com_support_reward(
 def lean_back_penalty(
     env,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-    free: float = 0.08,
-    span: float = 0.12,
+    free: float = 0.06,
+    span: float = 0.10,
     limit: float = 1.0,
 ) -> torch.Tensor:
     """Penalty on the centre of mass drifting *behind* the ankles.
@@ -1532,35 +1532,53 @@ def lean_back_penalty(
     0.10 m and ``reward/com_support`` bills 1.4 per round, i.e. it is dead
     code.
 
-    That leaves backward excursions unpriced, and backward is the direction
-    every fall in this run takes: ``fall_lead_pitch_deg`` -37 to -45, with a
-    foot 0.14-0.18 m in the air, an impulse of 1.1 N*s in the window (a point
-    needs 5) and a capture point that climbs from 0.19 m two seconds out to
-    0.88 at the crossing. Nothing was hitting it -- and the falls are
-    statistically independent of the shoves (21% inside 0.5 s against a 25%
-    chance rate, 49% inside 1 s against 50%), so this is self-inflicted and a
-    direction the policy chose, not a disturbance it absorbed.
+    That leaves backward excursions unpriced. What is known is that the trunk
+    rotates backwards before every fall in this run: ``fall_lead_pitch_deg``
+    -37 to -45, with a foot 0.14-0.18 m in the air, an impulse of 1.1 N*s in
+    the window (a point needs 5) and a capture point that climbs from 0.19 m
+    two seconds out to 0.88 at the crossing. Nothing was hitting it -- and the
+    falls are statistically independent of the shoves (21% inside 0.5 s against
+    a 25% chance rate, 49% inside 1 s against 50%), so this is self-inflicted.
+    What is *not* known is where the mass goes; the trunk rotating back is not
+    the same statement, and a body whose hips run forward while the trunk rocks
+    back looks like a forward fall on video and reads as a backward one here.
 
     Signing the term is what makes a tight dead zone affordable: leaning
-    forward is free (the jab), leaning back is charged from 0.08 m. A body at
-    -0.20 m pays the full unit, so the ramp costs about 0.15/step while it is
-    happening -- small against a round of 144, but it arrives 1.5 s before the
-    one-shot that cannot be acted on.
+    forward is free (the jab), only the other direction is charged.
+
+    Measured from the *rear ankle*, not from the midpoint between the ankles.
+    The stance is 0.32 m front to back, so a fighter carrying its weight on the
+    back foot already sits 0.10-0.15 m behind that midpoint; a dead zone there
+    fires on every ordinary weight shift and shoves the body forward, which is
+    the one direction that has to stay free. Behind the rear ankle is outside
+    the base under any stance, so the term cannot become a standing tax.
+    ``free`` 0.06 m allows for the heel that sits behind the joint.
+
+    The trunk angle is a different quantity, and this term must not be read off
+    it. ``fall_lead_pitch_deg`` says the torso is *rotating* backwards; this
+    says where the *mass* is. In a sit-down the two point opposite ways -- hips
+    driving forward, trunk rocking back -- so the log carries
+    ``fall_lead_com_fwd_m`` alongside to say which is happening. If this term
+    bills nothing while the falls continue, the mass never leaves the base
+    backwards, the body is going over forwards, and what is being charged here
+    is the counter-rotation that was keeping it up.
     """
     agent = env.scene[asset_cfg.name]
     feet = [
         agent.body_names.index(name)
         for name in ("left_ankle_roll_link", "right_ankle_roll_link")
     ]
-    com = agent.data.root_com_w[..., :2]
-    support = agent.data.body_pos_w[:, feet, :2].mean(dim=1)
-    offset = com - support
+    ankles = agent.data.body_pos_w[:, feet, :2]
     # Same heading the posture columns use; a world-axis projection would mix
     # forward and lateral on half the worlds.
     heading = env._posture(asset_cfg.name)["heading"]
     cos, sin = heading.cos(), heading.sin()
-    forward = cos * offset[:, 0] + sin * offset[:, 1]
-    behind = (-forward - free).clamp_min(0.0)
+    # The trailing ankle is the edge a backward fall crosses first, and unlike
+    # the ankle midpoint it does not move when the fighter shifts its weight.
+    rear = (cos * ankles[..., 0] + sin * ankles[..., 1]).min(dim=-1).values
+    com = agent.data.root_com_w[..., :2]
+    com_fwd = cos * com[:, 0] + sin * com[:, 1]
+    behind = (rear - free - com_fwd).clamp_min(0.0)
     return (behind / span).square().clamp(max=limit)
 
 

@@ -794,6 +794,15 @@ class OnPolicyRunner:
                     / max(float(self.env.lead_watch[row, 3]), 1.0),
                     "fall_lead_lift_now_m": float(self.env.lead_watch[row, 14])
                     / max(float(self.env.lead_watch[row, 3]), 1.0),
+                    # Sign kept, and the only forward column in the log that
+                    # has one. Positive means the mass is *ahead* of the ankle
+                    # midpoint at the crossing, i.e. the body went towards the
+                    # opponent while the trunk (``fall_lead_pitch_deg``, also
+                    # here) rocked backwards. Those two are not contradictions,
+                    # they are a sit-down, and the pair decides which quantity
+                    # ``lean_back`` should be charging.
+                    "fall_lead_com_fwd_m": float(self.env.lead_watch[row, 15])
+                    / max(float(self.env.lead_watch[row, 3]), 1.0),
                     # Share of steps spent on one foot at all, per round. If
                     # this is small the fighter never steps and every lateral
                     # excursion has to be absorbed by the ankles; if it is
@@ -921,6 +930,13 @@ class OnPolicyRunner:
                     # is the only way to get both wrong at once.
                     "com_lat_m": mean_valid(metrics.get("com_lat", empty)),
                     "com_fwd_m": mean_valid(metrics.get("com_fwd", empty)),
+                    # Signed twin of the column above, over every step of the
+                    # round. A boxer's stance sits ahead of the ankle midpoint,
+                    # so the expected value is positive; it goes negative only
+                    # when the mass is genuinely behind the feet.
+                    "com_fwd_signed_m": mean_valid(
+                        metrics.get("com_fwd_signed", empty)
+                    ),
                     "v_lat_mps": mean_valid(metrics.get("v_lat", empty)),
                     "v_fwd_mps": mean_valid(metrics.get("v_fwd", empty)),
                     "dcm_lat_ratio": mean_valid(

@@ -1515,6 +1515,55 @@ def com_support_reward(
     return (excess / span).square().clamp(max=limit)
 
 
+def lean_back_penalty(
+    env,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    free: float = 0.08,
+    span: float = 0.12,
+    limit: float = 1.0,
+) -> torch.Tensor:
+    """Penalty on the centre of mass drifting *behind* the ankles.
+
+    ``com_support`` above charges the offset's magnitude, so its dead zone has
+    to be loose enough to let a boxer's forward lunge through -- punches push
+    the CoM 0.15-0.25 m ahead of the feet, and the term is documented as a
+    standing tax at anything tighter. 0.22 m is that compromise, and the cost
+    of it is that the term never fires at all: the measured offset averages
+    0.10 m and ``reward/com_support`` bills 1.4 per round, i.e. it is dead
+    code.
+
+    That leaves backward excursions unpriced, and backward is the direction
+    every fall in this run takes: ``fall_lead_pitch_deg`` -37 to -45, with a
+    foot 0.14-0.18 m in the air, an impulse of 1.1 N*s in the window (a point
+    needs 5) and a capture point that climbs from 0.19 m two seconds out to
+    0.88 at the crossing. Nothing was hitting it -- and the falls are
+    statistically independent of the shoves (21% inside 0.5 s against a 25%
+    chance rate, 49% inside 1 s against 50%), so this is self-inflicted and a
+    direction the policy chose, not a disturbance it absorbed.
+
+    Signing the term is what makes a tight dead zone affordable: leaning
+    forward is free (the jab), leaning back is charged from 0.08 m. A body at
+    -0.20 m pays the full unit, so the ramp costs about 0.15/step while it is
+    happening -- small against a round of 144, but it arrives 1.5 s before the
+    one-shot that cannot be acted on.
+    """
+    agent = env.scene[asset_cfg.name]
+    feet = [
+        agent.body_names.index(name)
+        for name in ("left_ankle_roll_link", "right_ankle_roll_link")
+    ]
+    com = agent.data.root_com_w[..., :2]
+    support = agent.data.body_pos_w[:, feet, :2].mean(dim=1)
+    offset = com - support
+    # Same heading the posture columns use; a world-axis projection would mix
+    # forward and lateral on half the worlds.
+    heading = env._posture(asset_cfg.name)["heading"]
+    cos, sin = heading.cos(), heading.sin()
+    forward = cos * offset[:, 0] + sin * offset[:, 1]
+    behind = (-forward - free).clamp_min(0.0)
+    return (behind / span).square().clamp(max=limit)
+
+
 def com_drop_reward(
     env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
 ) -> torch.Tensor:

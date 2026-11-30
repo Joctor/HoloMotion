@@ -438,6 +438,30 @@ def terms(
             dict(asset_cfg=own),
         ),
         (
+            "lean_back",
+            # The only term in this table that can see a fall coming. Every
+            # fall in the resumed run is backward (pitch -37 to -45) and starts
+            # 1.5 s before the body reaches the floor, but ``fall_enter`` fires
+            # when it is already too late to act and ``com_support``'s dead
+            # zone is too loose for a signed-blind term. Raising ``fall_enter``
+            # 4.3x (-1200 -> -6000) moved nothing: 6.6 -> 28.4 per round, falls
+            # 0.0096 -> 0.0110, gap and points unchanged. The price was never
+            # the problem; the missing signal was.
+            #
+            # -4.0 with a 0.08 m free zone and a 0.12 m span: a body 0.20 m
+            # behind its ankles pays 0.08 per step while it is there, so the
+            # 1.5 s ramp costs ~2 in total -- small against a round of 144, and
+            # that is deliberate. This is shaping, not accounting: its job is
+            # to make the approach visible a second and a half early, not to
+            # outbid a point. Read ``reward/lean_back`` after the first run:
+            # -5 to -20 per round means it is alive and not a tax, below -40
+            # means the free zone is too tight and it is charging the retreat
+            # step rather than the topple.
+            -4.0,
+            rewards.lean_back_penalty,
+            dict(asset_cfg=own, free=0.08, span=0.12),
+        ),
+        (
             "fall_enter",
             # One-shot, so it only fires on a real fall -- and it fires on the
             # step the robot goes below 0.30 m, which in this curriculum it
@@ -446,18 +470,19 @@ def terms(
             # the policy bought points with it: 0.061 falls per round (one in
             # sixteen) at update 158, each one a self-inflicted KO because the
             # opponent is a statue and cannot have caused it. -1200 makes the
-            # event cost 24, which was "roughly a full round of income" when
-            # this was written and is no longer: the resumed run scores 144 per
-            # round, so the event costs 6.6 and the round's KO confirmation
-            # another 6.0, i.e. falling is an 8.8% expense and the policy keeps
-            # buying points with it (0.25 falls per round, `fallen_fraction`
-            # 0.0096 and flat over 45 updates). The price has to be read
-            # against the income it competes with, not set once: -6000 makes
-            # one fall cost 120, about five sixths of a round's scoring, which
-            # restores the proportion -400 used to have. If this does not move
-            # `fallen_fraction`, the policy is not buying falls and the
-            # remaining explanations are mechanical, not economic.
-            -6000.0,
+            # event cost 24.
+            #
+            # -6000 was tried against the resumed run (income 144/round, so
+            # -1200 was only an 8.8% expense) and it did nothing: the event
+            # cost went from 6.6 to 28.4 per round and ``fallen_fraction``
+            # moved 0.0096 -> 0.0110, with gap, points and exchange unchanged
+            # to three digits. The reading is not "the price was still too
+            # low", it is that this term arrives too late to say which step was
+            # wrong: once the body is under 0.30 m there is no action left, and
+            # a price on an unavoidable outcome is variance, not gradient.
+            # Keep it at -1200 as the accounting of the event and put the
+            # learning signal upstream (`lean_back` below).
+            -1200.0,
             rewards.fall_enter_penalty,
             dict(asset_cfg=own),
         ),

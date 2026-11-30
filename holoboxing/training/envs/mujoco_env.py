@@ -1160,6 +1160,10 @@ class MujocoSandbagEnv:
             conceded = self.scorer.step_points[1 - index].float()
             posture = self._posture(agent)
             dcm = self._dcm_split(agent, posture["heading"])
+            # ``low`` is a bool mask; PyTorch refuses ``1.0 - bool``. Build the
+            # complement once, in the dtype of the numbers it multiplies, and
+            # use it for every "ignore the steps that are already down" column.
+            upright = (~low[:, index]).to(dcm["total"].dtype)
             self.metrics[agent] = {
                 "fallen": low[:, index],
                 "score": self.scorer.points[index].clone(),
@@ -1226,14 +1230,20 @@ class MujocoSandbagEnv:
                 # line zeroed out. Once the body is down the ankle gap
                 # collapses and the ratio explodes, so the unmasked peak says
                 # "somebody fell" rather than "somebody leaned".
-                "dcm_lat_ratio_ok": dcm["ratio"] * (1.0 - low[:, index]),
+                "dcm_lat_ratio_ok": dcm["ratio"] * upright,
                 # Share of steps whose capture point is past a candidate dead
                 # zone. A dense penalty is only worth adding once its firing
                 # rate is known: a zone below the standing value is a standing
                 # tax, and one above the fall excursion never fires. These two
                 # are the calibration, not the reward.
-                "dcm_gt_25": (dcm["total"] > 0.25).float() * (1.0 - low[:, index]),
-                "dcm_gt_30": (dcm["total"] > 0.30).float() * (1.0 - low[:, index]),
+                "dcm_gt_25": (dcm["total"] > 0.25).float() * upright,
+                "dcm_gt_30": (dcm["total"] > 0.30).float() * upright,
+                # Denominator for the two columns above. They are counts, not
+                # fractions, because the fraction has to be "of the steps still
+                # standing": a fallen fighter keeps producing world-steps until
+                # the KO confirms, and counting those in the denominator would
+                # make the firing rate depend on the fall rate.
+                "upright": upright,
                 # Difference in ankle height, m. The stance width above
                 # assumes both feet are down; a boxer mid-step is on one ankle,
                 # and that is the instant the lateral half-width it was

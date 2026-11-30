@@ -934,8 +934,9 @@ class OnPolicyRunner:
                     # are still standing. Read it before pricing anything: a
                     # zone with a rate of a few per cent cannot teach, and one
                     # with a rate of 30 per cent is a standing tax.
-                    "dcm_frac_over_25": mean_valid(metrics.get("dcm_gt_25", empty)),
-                    "dcm_frac_over_30": mean_valid(metrics.get("dcm_gt_30", empty)),
+                    "dcm_over_25_num": mean_valid(metrics.get("dcm_gt_25", empty)),
+                    "dcm_over_30_num": mean_valid(metrics.get("dcm_gt_30", empty)),
+                    "dcm_alive_den": mean_valid(metrics.get("upright", empty)),
                     "opponent_pelvis_h": mean_valid(
                         self.env.metrics.get(mirror, {}).get(
                             "pelvis_h", empty
@@ -1085,6 +1086,17 @@ class OnPolicyRunner:
             scaled[f"{role}/point_impulse_ns"] = (
                 point_num / point_den if point_den > 1e-9 else 0.0
             )
+            # Firing rate of a candidate DCM dead zone, over the steps that are
+            # still standing. Counts are summed first and divided once, so the
+            # denominator is "standing world-steps" rather than "all
+            # world-steps": otherwise a run that falls more would report a
+            # lower firing rate for the same stance.
+            alive = scaled.pop(f"{role}/dcm_alive_den", 0.0)
+            for tag in ("25", "30"):
+                hits = scaled.pop(f"{role}/dcm_over_{tag}_num", 0.0)
+                scaled[f"{role}/dcm_frac_over_{tag}"] = (
+                    hits / alive if alive > 1e-9 else 0.0
+                )
             # Fraction of world-steps with a real contact (>0.5 N*s). Paired
             # with pts_round it gives the hit rate directly: one point per
             # how many touches.

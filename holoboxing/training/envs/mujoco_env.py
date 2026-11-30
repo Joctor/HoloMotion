@@ -301,6 +301,24 @@ class MujocoSandbagEnv:
             (worlds, 2), dtype=torch.bool, device=device
         )
         self.ko_signal = torch.zeros((worlds, 2), device=device)
+        # ``ko_signal`` is a signed per-step event: +1 when the opponent goes
+        # down, -1 when we do. That is the right shape for a reward term and
+        # the wrong shape for a statistic -- summing it cancels the two kinds
+        # of knockout against each other, so a policy that knocks its opponent
+        # out as often as it falls reads as "no knockouts" and the rate cannot
+        # be recovered afterwards. These counters keep the two apart for the
+        # whole process: row is the fighter, [*, 0] is how often it was
+        # knocked out, [*, 1] how often it did the knocking. Per-role rather
+        # than one total because the interesting asymmetry (we fall, they do
+        # not) is exactly what a shared counter would hide.
+        #
+        # ``round_watch`` is the denominator: rounds ended, whatever the
+        # reason. Kept here rather than reconstructed from ``done_fraction``
+        # because a rate needs the count, not the mean, and a mean times
+        # worlds times steps silently includes the steps where nothing
+        # ended.
+        self.ko_watch = torch.zeros((2, 2), dtype=torch.float64)
+        self.round_watch = 0.0
         self.actor_noise = ActorObservationNoise(device, seed)
         self.generator = torch.Generator(device=device).manual_seed(seed)
         com_offsets = self.uniform((worlds, 2, 3), -1.0, 1.0) * torch.tensor(
@@ -847,12 +865,26 @@ class MujocoSandbagEnv:
         self.ko_signal.copy_(
             fallen.flip(1).to(torch.float32) - fallen.to(torch.float32)
         )
+        # Counted from ``fallen`` rather than from ``ko_signal`` so the two
+        # kinds of knockout are added, not subtracted. ``fallen`` is already
+        # the confirmed event (three seconds below the line), and a world
+        # leaves on the same step, so each knockout lands here exactly once.
+        if bool(fallen.any()):
+            for role in range(2):
+                self.ko_watch[role, 0] += float(fallen[:, role].sum())
+                self.ko_watch[role, 1] += float(fallen[:, 1 - role].sum())
         terminated = {
             agent: fallen[:, role] for role, agent in enumerate(AGENTS)
         }
         terminal = fallen.any(dim=1)
         timeout = self.episode_length_buf >= self.max_episode_length
         done = terminal | timeout
+        # The denominator, taken before ``invalid`` is folded in: a world is
+        # counted as a round once, on the step it ends, whichever way it ends.
+        # Keeping knockouts and rounds on the same event boundary is what
+        # makes ``ko_against / round_watch`` a per-round probability rather
+        # than a ratio of two differently-clocked counters.
+        self.round_watch += float(done.sum())
         # Read by ``match_bonus_reward``. It lives on the environment because a
         # reward term only receives ``env``, and it is overwritten on every
         # step rather than set once, so a stale value cannot pay the same

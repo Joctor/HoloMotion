@@ -707,6 +707,20 @@ class OnPolicyRunner:
                     "fall_recovery": mean_valid(
                         torch.full_like(done, fall_share(3), dtype=torch.float32)
                     ),
+                    # Knockout rates for this role, cumulative over the whole
+                    # process rather than this update. One update is 4096
+                    # worlds x 24 steps = 33 rounds and a knockout is a ~5%
+                    # event, so a per-update rate is 0, 1 or 2 events wide --
+                    # noise with a denominator. ``fall_recovery`` above says
+                    # whether a fall was survivable; these say how often the
+                    # round actually ended with a body on the floor, split by
+                    # who was on it. That split is the whole point: a signed
+                    # ``ko_signal`` summed over a run cancels our knockouts
+                    # against theirs and reports a healthy 0.000.
+                    "ko_against_rate": float(self.env.ko_watch[row, 0])
+                    / max(float(self.env.round_watch), 1.0),
+                    "ko_for_rate": float(self.env.ko_watch[row, 1])
+                    / max(float(self.env.round_watch), 1.0),
                     # Official score kept per episode, so a run that trades
                     # points for contact or falls shows up immediately.
                     "score": mean_valid(metrics.get("score", empty)),
@@ -1074,6 +1088,12 @@ class OnPolicyRunner:
             # Annealed weights and the reward table read this; the eval ignores
             # the rewards, but ``terms`` must still build a valid table.
             env.shaping_iteration = self.iteration
+            # Knockout bookkeeping is cumulative on the environment (it is
+            # also what the training rows read), so one eval session is the
+            # difference across the loop rather than a fresh instance. Taken
+            # before ``reset`` because a reset does not clear these counters
+            # -- that is deliberate, a run's history must survive it.
+            ko_before = env.ko_watch.clone()
             observations = env.reset()
             totals = {
                 "valid": 0.0,
@@ -1204,6 +1224,13 @@ class OnPolicyRunner:
                 # zeros beats logging nan and failing the JSON write.
                 win_rate = net_final = mean_horizon = 0.0
             rounds = float(finished.sum())
+            # Role 0 is the fighter we train; the two counts are kept apart
+            # precisely because ``eval/resets`` adds them together. A run that
+            # reads "17 knockouts in 256 rounds" cannot be acted on until the
+            # split says whether that is 17 wins by stoppage or 17 losses.
+            ko_delta = env.ko_watch - ko_before
+            ko_against = float(ko_delta[0, 0])
+            ko_for = float(ko_delta[0, 1])
         count = max(totals["valid"], 1.0)
         points = 3000.0 * totals["points"] / count
         conceded = 3000.0 * totals["conceded"] / count
@@ -1271,6 +1298,15 @@ class OnPolicyRunner:
             ),
             "eval/anchor": 1.0 if self.eval_anchor is not None else 0.0,
             "eval/resets": totals["resets"],
+            # Split, not summed. ``eval/resets`` counts every round that ended
+            # early, both fighters together; these two say which body was on
+            # the floor. The rate is per finished round, so 0.05 means one
+            # knockout every twenty rounds rather than one every twenty
+            # control steps.
+            "eval/ko_against": ko_against,
+            "eval/ko_for": ko_for,
+            "eval/ko_against_rate": ko_against / rounds if rounds else 0.0,
+            "eval/ko_for_rate": ko_for / rounds if rounds else 0.0,
             "eval/steps": float(self.eval_steps),
             "eval/seconds": time.monotonic() - started,
         }

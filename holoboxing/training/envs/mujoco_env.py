@@ -325,16 +325,16 @@ class MujocoSandbagEnv:
         # (``ko_confirmation_s``), so the posture on the KO step describes the
         # floor rather than the cause.
         #
-        # The ring is 1.5 s long but the extrema are still read over the last
+        # The ring is 3 s long but the extrema are still read over the last
         # 0.5 s (``lead_fast``), so the columns that already exist keep the
         # meaning they had when this was a 25-step ring. The extra length is
         # there to answer the one question a 0.5 s window cannot: whether the
-        # capture point was already out a second before the body went, or
+        # capture point was already out seconds before the body went, or
         # whether the whole excursion started from a normal stance. A fall is
         # over in half a second -- measured, pelvis 0.71 -> 0.26 in 25 steps --
         # so reading the window the fall happens in says nothing about what
         # preceded it.
-        self.lead_steps = 75
+        self.lead_steps = 150
         self.lead_fast = 25
         self.lead_tilt = torch.zeros((2, worlds, self.lead_steps), device=device)
         self.lead_gap = torch.zeros_like(self.lead_tilt)
@@ -355,13 +355,23 @@ class MujocoSandbagEnv:
         # answer a different question -- how far the corpse landed from the
         # feet.
         self.lead_dcm = torch.zeros_like(self.lead_tilt)
+        # Height difference between the two ankles over the same window. A
+        # boxer that lifts the rear foot to step is standing on one ankle, and
+        # half the base width disappears at exactly the moment the body is
+        # already leaning towards that side. Nothing else in the log can see
+        # this: the ankle spacing is measured at every step and reported as an
+        # average, so a single-support instant reads as a slightly narrower
+        # stance rather than as the base it actually had.
+        self.lead_lift = torch.zeros_like(self.lead_tilt)
         # [role, 0..2] running sums of the window extrema over entries,
         # [role, 3] number of entries they were averaged over, [role, 4..8]
         # pitch at the crossing, capture-point peak, impulse taken, impulse
-        # dealt, and the capture point one second earlier. Sums rather than
-        # means so a resume restarts the average instead of freezing it.
+        # dealt, and the capture point at five lags before the crossing
+        # (0.25/0.5/0.75/1.0/2.0 s), [role, 13..14] the higher foot, over the
+        # window and at the crossing. Sums rather than means so a resume
+        # restarts the average instead of freezing it.
         self.lead_watch = torch.zeros(
-            (2, 9), dtype=torch.float64, device=device
+            (2, 15), dtype=torch.float64, device=device
         )
         self.actor_noise = ActorObservationNoise(device, seed)
         self.generator = torch.Generator(device=device).manual_seed(seed)
@@ -818,7 +828,7 @@ class MujocoSandbagEnv:
         return low, fallen
 
     def _record_lead_window(self):
-        """What the second and a half before a fall looked like, as means.
+        """What the three seconds before a fall looked like, as means.
 
         The KO counters say how often a round ends on the floor; they cannot
         say why, and the candidates need opposite fixes. A high ``lead_tilt``
@@ -841,6 +851,7 @@ class MujocoSandbagEnv:
             pelvis = torch.stack([self.metrics[a]["pelvis_h"] for a in AGENTS])
             pitch = torch.stack([self.metrics[a]["pitch_deg"] for a in AGENTS])
             dcm = torch.stack([self.metrics[a]["dcm"] for a in AGENTS])
+            lift = torch.stack([self.metrics[a]["lift"] for a in AGENTS])
             dealt = torch.stack([self.metrics[a]["impulse"] for a in AGENTS])
             # What each fighter *took*: role 0 reads the other row's impulse.
             taken = torch.stack(
@@ -861,6 +872,7 @@ class MujocoSandbagEnv:
             (self.lead_hit, taken),
             (self.lead_dealt, dealt),
             (self.lead_dcm, dcm),
+            (self.lead_lift, lift),
         ):
             ring.copy_(torch.roll(ring, 1, dims=-1))
             ring[:, :, 0] = value
@@ -890,12 +902,17 @@ class MujocoSandbagEnv:
         self.lead_watch[:, 7] += (
             self.lead_dealt[..., fast].max(-1).values * hit
         ).sum(1)
-        # One second before the crossing, in the same sample where everything
-        # else is read at the crossing itself. If this is already normal stance
-        # (a capture point well inside the base) the excursion is genuinely
-        # sudden and no dense reward inside the credit horizon can see it
-        # coming; if it is already out, the drift is slow enough to price.
-        self.lead_watch[:, 8] += (self.lead_dcm[:, :, 50] * hit).sum(1)
+        # The capture point at five lags before the crossing, same sample as
+        # everything above. One lag cannot distinguish a step (the whole
+        # excursion inside half a second, which no dense term inside the
+        # 0.37 s credit horizon can price) from a ramp (seconds of drift, which
+        # a dead zone can). Signed by nothing here: the offset is a distance.
+        for column, lag in ((8, 12), (9, 25), (10, 37), (11, 50), (12, 100)):
+            self.lead_watch[:, column] += (self.lead_dcm[:, :, lag] * hit).sum(1)
+        self.lead_watch[:, 13] += (
+            self.lead_lift[..., fast].max(-1).values * hit
+        ).sum(1)
+        self.lead_watch[:, 14] += (lift * hit).sum(1)
 
     def _nonfinite_worlds(self, values):
         invalid = nonfinite_rows(values, self.num_envs, self.device)
@@ -987,7 +1004,10 @@ class MujocoSandbagEnv:
         not share a facing, so a world-frame lateral mean cancels the two sides
         against each other and reports a stance nobody is standing in.
 
-        Returns ``(total, lateral, forward, stance_width, lateral_ratio)``.
+        Returns ``(total, lateral, forward, stance_width, lateral_ratio,
+        lift)``, where ``lift`` is the height of the higher foot: a body that
+        has lifted one foot is standing on half the base measured above, and
+        the two numbers have to be read together.
         """
         body = self.scene[agent]
         feet = [
@@ -997,6 +1017,13 @@ class MujocoSandbagEnv:
         ankles = body.data.body_pos_w[:, feet, :2]
         support = ankles.mean(dim=1)
         width = (ankles[:, 0, 1] - ankles[:, 1, 1]).abs()
+        # Differential, not absolute: the ankle link sits a few centimetres up
+        # even when the foot is flat, so "height above the floor" has a
+        # non-zero baseline and a threshold on it would be true every step.
+        # The difference between the two ankles is zero exactly when both feet
+        # carry weight, which is the condition that matters.
+        heights = body.data.body_pos_w[:, feet, 2]
+        lift = (heights[:, 0] - heights[:, 1]).abs()
         com = body.data.root_com_w
         height = (com[:, 2] - self.physics.floor_height).clamp_min(0.10)
         omega = (9.81 / height).sqrt()
@@ -1009,7 +1036,7 @@ class MujocoSandbagEnv:
         # over the edge of the base, and the round is a coin toss from there.
         # The floor keeps a feet-together sample from exploding the average.
         ratio = lateral / (0.5 * width).clamp_min(0.02)
-        return offset.norm(dim=-1), lateral, forward, width, ratio
+        return offset.norm(dim=-1), lateral, forward, width, ratio, lift
 
     def _push_amplitude(self):
         """Shove scale for this control step, ramped if one was asked for.
@@ -1109,7 +1136,7 @@ class MujocoSandbagEnv:
             gap = torso_gap(self, agent)
             conceded = self.scorer.step_points[1 - index].float()
             posture = self._posture(agent)
-            dcm, dcm_lat, dcm_fwd, stance_w, lat_ratio = self._dcm_split(
+            dcm, dcm_lat, dcm_fwd, stance_w, lat_ratio, lift = self._dcm_split(
                 agent, posture["heading"]
             )
             self.metrics[agent] = {
@@ -1173,6 +1200,12 @@ class MujocoSandbagEnv:
                 "dcm_fwd": dcm_fwd,
                 "stance_w": stance_w,
                 "dcm_lat_ratio": lat_ratio,
+                # Difference in ankle height, m. The stance width above
+                # assumes both feet are down; a boxer mid-step is on one ankle,
+                # and that is the instant the lateral half-width it was
+                # leaning against disappears.
+                "lift": lift,
+                "single_support": (lift > 0.03).float(),
                 # Share of the five reference frames whose pelvis target the
                 # self-crouch cap had to pull down. 1.0 means the policy still
                 # commands a standing pelvis and the whole posture is the

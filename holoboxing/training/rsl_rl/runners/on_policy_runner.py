@@ -763,13 +763,44 @@ class OnPolicyRunner:
                     # not the balance term.
                     "fall_lead_dealt_ns": float(self.env.lead_watch[row, 7])
                     / max(float(self.env.lead_watch[row, 3]), 1.0),
-                    # Capture point one second before the crossing. Read
-                    # against ``dcm_offset_m``: if it is the same, the fall
-                    # began from a normal stance -- a genuine half-second event
-                    # no dense term inside the credit horizon can price -- and
-                    # the exam or the body has to change instead.
-                    "fall_lead_dcm_1s_m": float(self.env.lead_watch[row, 8])
+                    # Capture point at five lags before the crossing, 0.25 s to
+                    # 2.0 s. One lag cannot separate a step from a ramp: a body
+                    # that was already 0.5 m out a second early drifted there
+                    # and a dead zone can price it, while a body that was at its
+                    # own round average until half a second before is a step,
+                    # and no dense term inside the 0.37 s credit horizon can
+                    # see a step coming. Read the series against
+                    # ``dcm_offset_m``, which is the same quantity per round.
+                    **{
+                        f"fall_lead_dcm_{lag}ms": float(
+                            self.env.lead_watch[row, column]
+                        )
+                        / max(float(self.env.lead_watch[row, 3]), 1.0)
+                        for column, lag in (
+                            (8, 250),
+                            (9, 500),
+                            (10, 750),
+                            (11, 1000),
+                            (12, 2000),
+                        )
+                    },
+                    # Difference in ankle height before the crossing: over
+                    # the last 0.5 s and at the crossing itself. A fall that
+                    # starts while one foot is in the air is a step that was
+                    # never completed, which no amount of balance reward can
+                    # fix, because the base it was balancing on had already
+                    # gone.
+                    "fall_lead_lift_m": float(self.env.lead_watch[row, 13])
                     / max(float(self.env.lead_watch[row, 3]), 1.0),
+                    "fall_lead_lift_now_m": float(self.env.lead_watch[row, 14])
+                    / max(float(self.env.lead_watch[row, 3]), 1.0),
+                    # Share of steps spent on one foot at all, per round. If
+                    # this is small the fighter never steps and every lateral
+                    # excursion has to be absorbed by the ankles; if it is
+                    # large the falls are the price of footwork.
+                    "single_support_frac": mean_valid(
+                        metrics.get("single_support", empty)
+                    ),
                     # Official score kept per episode, so a run that trades
                     # points for contact or falls shows up immediately.
                     "score": mean_valid(metrics.get("score", empty)),

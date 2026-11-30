@@ -439,27 +439,52 @@ def terms(
         ),
         (
             "lean_back",
-            # The only term in this table that can see a fall coming. Every
-            # fall in the resumed run is backward (pitch -37 to -45) and starts
-            # 1.5 s before the body reaches the floor, but ``fall_enter`` fires
-            # when it is already too late to act and ``com_support``'s dead
-            # zone is too loose for a signed-blind term. Raising ``fall_enter``
-            # 4.3x (-1200 -> -6000) moved nothing: 6.6 -> 28.4 per round, falls
-            # 0.0096 -> 0.0110, gap and points unchanged. The price was never
-            # the problem; the missing signal was.
+            # Kept at zero, not deleted: it is the only term here whose sign
+            # matches the direction the falls actually go, and the measurement
+            # that proved that is worth keeping the code around.
             #
-            # -4.0 with a 0.08 m free zone and a 0.12 m span: a body 0.20 m
-            # behind its ankles pays 0.08 per step while it is there, so the
-            # 1.5 s ramp costs ~2 in total -- small against a round of 144, and
-            # that is deliberate. This is shaping, not accounting: its job is
-            # to make the approach visible a second and a half early, not to
-            # outbid a point. Read ``reward/lean_back`` after the first run:
-            # -5 to -20 per round means it is alive and not a tax, below -40
-            # means the free zone is too tight and it is charging the retreat
-            # step rather than the topple.
-            -4.0,
+            # The direction is settled. ``fall_lead_com_fwd_m`` reads -0.32 m
+            # at the crossing against +0.04 m in normal stepping, i.e. at the
+            # moment the body crosses the fall line its ankles are 32 cm in
+            # front of its own centre of mass. Trunk angle and mass offset
+            # agree, so the falls are backward in the body frame; the "falls
+            # forwards" reading has to come from the camera or from a fighter
+            # that has turned its back, not from the physics.
+            #
+            # What killed the term is its timing, not its direction. It billed
+            # 1.2 per round against a round income of 144 -- 0.8%, spread over
+            # the last second before the body is already going down, which is
+            # the same failure ``fall_enter`` has: the price arrives when
+            # nothing can act on it. At -6000 ``fall_enter`` cost 28.4 and
+            # moved the fall rate by nothing, so a term five times weaker is
+            # not going to either. Zero until there is a version that fires
+            # while a step can still fix things.
+            0.0,
             rewards.lean_back_penalty,
-            dict(asset_cfg=own, free=0.08, span=0.12),
+            dict(asset_cfg=own, free=0.06, span=0.10),
+        ),
+        (
+            "capture_step",
+            # The one thing that has never been priced: where the foot lands.
+            # Four rounds of raising the price of a fall changed it by nothing
+            # (-1200 -> -6000 moved falls 0.0096 -> 0.0110), because a fall is
+            # not a decision the policy is making at the moment it is charged.
+            # The decision it makes 1.5 s earlier is where to put the foot, and
+            # the measurement says it never puts one behind the mass: the
+            # ankles are 0.32 m in front of the CoM at the crossing, against a
+            # stance 0.32 m deep.
+            #
+            # Weight 1.0 is deliberately below the terms that score points:
+            # at sigma 0.25 m and a mean error near 0.2 m this pays roughly
+            # 10-20 per round against a round income of 144, so it shapes the
+            # step rather than replacing the fight. Read
+            # ``reward/capture_step`` after the first block: under 5 means the
+            # feet are never near the capture point and the term is noise,
+            # over 40 means it has become an income stream of its own and the
+            # policy will start dancing for it.
+            1.0,
+            rewards.capture_step_reward,
+            dict(asset_cfg=own, sigma=0.25),
         ),
         (
             "fall_enter",

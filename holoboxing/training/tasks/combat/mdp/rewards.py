@@ -1585,6 +1585,58 @@ def lean_back_penalty(
     return (behind / span).square().clamp(max=limit)
 
 
+def capture_step_reward(
+    env,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    sigma: float = 0.25,
+    low: float = 0.02,
+    high: float = 0.08,
+) -> torch.Tensor:
+    """Pay for putting a foot down on the capture point.
+
+    Every fall in the resumed run measures the same thing: ``fall_lead_com_fwd_m``
+    -0.32 m at the crossing against +0.04 m in normal stepping, so when the
+    body crosses the fall line its ankles are 32 cm in front of its own centre
+    of mass and no foot has ever gone back under it. Nothing in this table was
+    watching where a foot lands -- ``foot_slip_penalty`` prices a sliding
+    contact, ``action_rate_l2`` prices movement, and neither cares about the
+    position that would have stopped the topple.
+
+    The linear inverted pendulum says where that foot has to go: the capture
+    point ``com + com_vel / sqrt(g/h)`` is the place a step has to reach for
+    the body to stop there. So this pays ``exp(-(d/sigma)^2)`` on the distance
+    from the foot being set down to that point, which is small only when the
+    foot is where the mass is going.
+
+    Two guards keep it from being farmable. The higher ankle is the one being
+    placed -- comparing the two ankles rather than thresholding an absolute
+    height avoids the few centimetres the ankle link sits above the floor even
+    when the foot is flat. And the gate is 1 within ``low`` of the ground and 0
+    above ``high``, so a foot held ten centimetres up earns nothing: hovering
+    is not a step. A fighter already below the fall line earns nothing either,
+    since a body on the floor would otherwise be paid for the leg it happens
+    to be lying on.
+    """
+    agent = env.scene[asset_cfg.name]
+    feet = [
+        agent.body_names.index(name)
+        for name in ("left_ankle_roll_link", "right_ankle_roll_link")
+    ]
+    ankles = agent.data.body_pos_w[:, feet, :2]
+    heights = agent.data.body_pos_w[:, feet, 2]
+    lift = (heights[:, 0] - heights[:, 1]).abs()
+    swing = (heights[:, 0] >= heights[:, 1]).long()
+    target = ankles[torch.arange(heights.shape[0], device=heights.device), swing]
+    com = agent.data.root_com_w
+    height = (com[:, 2] - env.physics.floor_height).clamp_min(0.10)
+    omega = (9.81 / height).sqrt()
+    dcm = com[:, :2] + agent.data.root_lin_vel_w[:, :2] / omega[:, None]
+    error = (target - dcm).norm(dim=-1)
+    gate = 1.0 - ((lift - low) / (high - low)).clamp(0.0, 1.0)
+    alive = (env.fall_started[:, _role(asset_cfg.name)] < 0).to(heights.dtype)
+    return torch.exp(-(error / sigma).square()) * gate * alive
+
+
 def com_drop_reward(
     env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
 ) -> torch.Tensor:

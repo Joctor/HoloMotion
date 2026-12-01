@@ -56,7 +56,16 @@ RANGE_HANDOVER = (15, 45)
 # has not found on its own. Narrowing ``outer_sigma`` (0.50 -> 0.30) is the
 # half that matters: at the old shape 0.754 m still scored 0.92 of the plateau,
 # i.e. the term told the fighter it had already arrived.
-RANGE_WEIGHT = (1.8, 0.30)
+#
+# 0.30 -> 0.55 after that prediction was tested: 30 updates under 0.30 took the
+# gap from 0.754 to 0.730 m and contact from 0.266 to 0.306, which is +0.017 of
+# contact per centimetre of gap and extrapolates contact 0.45 to a gap of
+# 0.644 -- inside half a centimetre of where blue 755 stands. So the aim point
+# was right and the *rate* was the problem: -1.0 mm of gap per update needs 180
+# updates to finish. 0.55 with a 0.20 outer sigma is 1.7x the pressure at the
+# current 0.73 and 2.4x the slope over the remaining 12 cm, and it still pays
+# 0.66 of the plateau at 0.754 (so it cannot be farmed by standing still).
+RANGE_WEIGHT = (1.8, 0.55)
 
 # The terms the referee also pays for, i.e. the ones that are the objective
 # rather than a hint about how to reach it. ``shape_scale`` multiplies every
@@ -497,6 +506,14 @@ def terms(
         # would have been money for the distance we already stand at. At 0.30
         # the same gap scores 0.81 and the 15 cm we want is worth a fifth of
         # the term.
+        #
+        # 0.30 -> 0.20 outer, weight floor 0.30 -> 0.55, after the shape above
+        # was measured: 30 updates took contact up 0.017 per centimetre of gap
+        # closed, so the aim point was right and only the rate was wrong
+        # (-1.0 mm/update is 180 updates of work). 0.20 still leaves 0.66 of
+        # the plateau at 0.754 -- nothing to farm by standing still -- and
+        # makes the remaining 12 cm worth a third of the term instead of a
+        # fifth.
         (
             "range",
             annealed(iteration, RANGE_HANDOVER, RANGE_WEIGHT),
@@ -504,7 +521,7 @@ def terms(
             dict(
                 asset_cfg=own,
                 target_distance=0.61,
-                outer_sigma=0.30,
+                outer_sigma=0.20,
                 inner_sigma=0.20,
             ),
         ),

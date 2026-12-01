@@ -2254,7 +2254,7 @@ def range_reward(
     env,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
     target_distance: float = 0.61,
-    outer_sigma: float = 0.30,
+    outer_sigma: float = 0.20,
     inner_sigma: float = 0.20,
 ) -> torch.Tensor:
     """Cauchy attractor on the torso gap at punching range.

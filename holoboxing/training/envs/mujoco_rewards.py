@@ -333,16 +333,27 @@ def terms(
         # round) while the trunk plate sat at 0.792 m, and a 0.10 m sphere pays
         # for one or two steps where a 0.17 x 0.12 m plate pays for 260. The 20
         # cm is the reason the duration never happens, so it is what has to be
-        # in the reward. Weight 3.0 is below ``impulse_progress``'s 5.0 on
-        # purpose: this is that money re-weighted by level, and a weighted copy
-        # must not be able to outbid the thing it is weighting.
+        # in the reward.
         #
-        # Sizing: 3.0 x 0.02 x 2 hands = 0.12/step at full level and load
-        # (1.2 per 0.2 s window, 32% of a point; 360 per round against ~2000
-        # for 529 points). Today, at 12% contact and 0.21 m of vertical error,
-        # it pays ~16/round -- small, but on a slope that rises 20x if the
-        # hands come down, which is the whole point of a ramp that starts where
-        # the policy already stands.
+        # 3.0 -> 8.0 after run 66 (u3910) delivered the height half and left
+        # the force half untouched. ``press_level`` 0.72 and ``fist_gap_m``
+        # 0.12 say the ramp is satisfied, but the reconstructed load is 0.077,
+        # i.e. 65 N per hand, and the run before read 0.074 at a pelvis 1.7 cm
+        # higher. Two numbers that did not move while everything around them
+        # did: force never got a price. Holding 250 N -- one point every
+        # 200 ms, the whole referee -- means putting body weight behind the
+        # hand, and that only happens from 0.576 m of chest gap, 15 cm inside
+        # where we fight. So this weight is not buying "force", it is buying
+        # the step-in and the lean that make force possible, and those two cost
+        # ~67/round the moment they tip over. At 3.0 the entire term was
+        # 10/round; that bet was never worth taking.
+        #
+        # Sizing at 8.0: 8.0 x 0.02 x 2 hands = 0.32/step at full level and
+        # load (3.2 per 0.2 s window against the 3.8 one scored point pays, so
+        # it is still a shadow of the referee and cannot outbid it). Per newton
+        # of per-hand force above the 50 N floor it is worth 4.8/round, so the
+        # road from today's 65 N to 250 N is worth ~890 -- more than the 67 a
+        # fall costs, which is the only reason the lean should ever start.
         #
         # Read it with ``press_level`` and ``fist_gap_m``: income 0 with
         # ``fist_gap_m`` 0.20 means the ramp is working and the fighter will
@@ -350,7 +361,7 @@ def terms(
         # are level but not loaded, so the gap is distance, not height.
         (
             "press",
-            3.0,
+            8.0,
             rewards.press_reward,
             dict(
                 asset_cfg=own,

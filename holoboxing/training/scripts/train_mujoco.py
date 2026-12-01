@@ -93,6 +93,15 @@ def announce_build():
         # and 0.8 simply did not have the reach (4.5/round against a 370/round
         # contact term), so the number that changed is in the table.
         marker += "+lf4"
+    # Run 66 (u3910) put the pelvis on the winner's 0.664 with the ramp
+    # satisfied (level 0.72, gap 0.12) and the load still at 0.077 -- 65 N per
+    # hand, the same 65 N it pressed at five runs ago. The height half was
+    # done; the force half had no price. 3.0 -> 8.0 is that price, and a stale
+    # table would quietly restore 3.0 while every other column looked fine.
+    if "            \"press\",\n            8.0," in open(
+        mujoco_rewards.__file__, encoding="utf-8"
+    ).read():
+        marker += "+press8"
     print(f"[build] posture/press terms: {marker}")
     # The weights live in the table, not in the functions, so a stale table is
     # the failure this print is for: the reward would compute the new shape at

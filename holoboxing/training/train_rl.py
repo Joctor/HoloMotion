@@ -432,16 +432,17 @@ def main(argv=None):
         help=(
             "with --self-crouch, also sit our reference pelvis this many "
             "metres back, away from the opponent, in the floor plane (0 = "
-            "straight down). Straight down is a fold, not a squat: with the "
-            "feet pinned the knees go forward and the torso follows them, "
-            "which is where the measured 22 deg of tilt at 0.12 m and 31 deg "
-            "at 0.40 m came from -- and why 0.40 m KO'd 818 of 256 worlds at "
-            "a mean pelvis 18 cm above the fall line. Hips back lets the "
-            "knees fold under a torso that stays upright, so the head stays "
-            "over the feet and ``upright`` stops being the binding term. "
-            "0.05-0.06 pairs with 0.20 m of depth; past 0.15 the centre of "
-            "mass leaves com_support's 0.22 m free zone in the other "
-            "direction."
+            "straight down). It is a horizontal wall only: it cannot buy a "
+            "centimetre of height, and the run that added 0.12 m under a "
+            "0.34 m ceiling reported the same pelvis as the run without it. "
+            "The reason to try it is posture, not depth -- with the feet "
+            "pinned, dropping straight down sends the knees forward and the "
+            "torso after them, and hips back should let the knees fold under "
+            "a torso that stays upright -- but that half has never been "
+            "measured, so move it in its own run and read ``tilt_deg`` / "
+            "``pitch_deg`` at a fixed ceiling, never together with a depth "
+            "change. Past 0.15 the centre of mass leaves com_support's "
+            "0.22 m free zone in the other direction."
         ),
     )
     parser.add_argument(
@@ -699,17 +700,27 @@ def main(argv=None):
             f"{args.self_crouch_base - args.self_crouch:.3f} m, below the "
             "0.30 m fall line"
         )
-    if args.self_crouch and args.training_mode != "selfplay":
+    if args.self_crouch and args.training_mode == "paired":
         # Paired trains both roles from one set of weights, so role 0 crouching
         # alone is two tasks at once with no way for the actor to tell them
-        # apart. Standing is refused for the same reason the pre-crouch
-        # experiments never used it: the warm-up replaces the whole reference
-        # every step, and a posture that competes with that hold is not the
-        # posture the run will be judged in.
+        # apart.
+        #
+        # ``standing`` used to be refused here too, on the argument that "the
+        # warm-up replaces the whole reference every step, so a posture that
+        # competes with that hold is not the run's posture". That is wrong:
+        # ``WorldStandingReference.apply`` writes ``output[role_rows] = fixed``
+        # with ``role_rows = slice(self.role, None, 2)`` and ``self.role`` is
+        # 1, so the warm-up only ever overwrites the *opponent's* rows. Our
+        # reference is the policy's own 225D output, decoded by
+        # ``CommonLower.autonomous``, which is the same object
+        # ``--self-crouch`` caps in self-play. A role-0 clamp therefore
+        # composes with the hold instead of fighting it, and refusing it closed
+        # the one drill that trains "box while squatting" against the same
+        # crouching sandbag the run is being tested on.
         parser.error(
-            "--self-crouch requires --training-mode selfplay: paired trains "
-            "both roles from one set of weights, so role 0 crouching alone is "
-            "not a posture the policy can hold"
+            "--self-crouch cannot be used with --training-mode paired: paired "
+            "trains both roles from one set of weights, so role 0 crouching "
+            "alone is not a posture the policy can hold"
         )
     if args.eval_self_crouch is not None:
         if not args.eval_interval:

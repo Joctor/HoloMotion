@@ -154,19 +154,27 @@ class CrouchReference:
     which is the only way to find where this mechanism gives up. Anything
     past 0.20 is a measurement, not a training posture.
 
-    ``back`` is the missing half of a deep squat, in metres of horizontal
-    pelvis travel *away from the opponent*. Dropping the pelvis straight down
-    with the feet pinned forces the knees forward and the torso over them: the
-    injected 0.12 m crouch already added 4.25 deg of torso tilt and 0.40 m
-    added 7.1 deg, on a fighter whose stance is 18 deg against a 20 deg free
-    band. That is not a squat, it is a fold -- which is why 0.40 m produced
-    818 KOs in 256 worlds at a mean pelvis of 0.483 m, i.e. 18 cm clear of the
-    official 0.30 m line. Height was never what fell; the geometry was.
-    Sitting the hips back lets the knees fold under a torso that stays
-    upright, and the direction is computed per world from the two measured
-    pelvises instead of a world axis, so it cannot be sign-flipped into a
-    face-plant. Wrists and ankles do not move with it: the guard stays in
-    front, which is the posture that beats a low guard.
+    ``back`` is a horizontal wall, in metres of pelvis travel *away from the
+    opponent*, and it is the one knob here with no measurement behind it.
+    It was proposed as "the missing half of a deep squat": dropping the
+    pelvis straight down with the feet pinned forces the knees forward and
+    the torso over them, so sitting the hips back should let the knees fold
+    under a torso that stays upright. The direction is computed per world
+    from the two measured pelvises instead of a world axis, so it cannot be
+    sign-flipped into a face-plant, and wrists and ankles do not move with
+    it -- the guard stays in front, which is the posture that beats a low
+    guard.
+
+    What the runs actually showed: it does not buy height, not one
+    centimetre. The depth 0.34 run that added ``back = 0.12`` reported the
+    same 0.58 m pelvis as the run without it, and the drop to 0.514 came
+    from ``apply`` moving the *root* with the pelvis at ``back = 0`` -- an
+    earlier version of this docstring credited the sit-back for that jump,
+    which is wrong: ``_sit_back`` writes ``[..., :2]`` only. Whether it buys
+    torso uprightness at equal pelvis height is still untested; no run has
+    compared tilt with and without it while holding the ceiling fixed. Treat
+    it as an unvalidated second knob: never move it in the same run as a
+    depth change, or the two cannot be separated afterwards.
 
     Like the depth, the shift is a one-sided wall rather than an offset, and
     for the same reason: the wall is "at least ``back`` metres behind the

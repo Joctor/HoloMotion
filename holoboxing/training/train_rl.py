@@ -645,9 +645,34 @@ def main(argv=None):
             f"{args.opponent_crouch_base - args.opponent_crouch:.3f} m, below "
             "the 0.30 m fall line"
         )
+    # The 0.30 line is the referee's; this one is the legs'. FK on the same
+    # URDF puts the deepest flat-foot squat at 0.496 m of pelvis (knee 1.812,
+    # hip -0.940, ankle-pitch on its own lower limit), so a ceiling below that
+    # asks the frozen tracker for a leg length it does not have. It answers
+    # with a compromise measured at 0.58 m -- higher than the 0.50 the body
+    # would have reached if the ceiling had been honest -- which is exactly the
+    # "the pelvis barely moves" report this guard exists to prevent.
+    from holoboxing.training.standing_reference import CrouchReference
+
+    if (
+        args.opponent_crouch_mode == "clamp"
+        and args.opponent_crouch
+        and args.opponent_crouch_base - args.opponent_crouch
+        < CrouchReference.FOOT_FLOOR
+    ):
+        parser.error(
+            f"--opponent-crouch {args.opponent_crouch} under "
+            f"--opponent-crouch-base {args.opponent_crouch_base} puts the "
+            f"opponent's ceiling at "
+            f"{args.opponent_crouch_base - args.opponent_crouch:.3f} m, below "
+            f"the {CrouchReference.FOOT_FLOOR:.3f} m the legs bottom out at "
+            "with the sole flat; the tracker will deliver about a third of "
+            "the ask and settle above the floor it could have reached. Ask "
+            f"for {args.opponent_crouch_base - CrouchReference.FOOT_FLOOR:.3f}"
+            " m instead"
+        )
     if args.eval_crouch is not None and not args.eval_interval:
-        parser.error("--eval-crouch requires --eval-interval")
-    # 0.30, not the 0.60 probe ceiling: the ceiling sits at base - depth, so
+        parser.error("--eval-crouch requires --eval-interval")    # 0.30, not the 0.60 probe ceiling: the ceiling sits at base - depth, so
     # 0.30 leaves the pelvis at ~0.41 m, and below that the balance band --
     # charged from 0.45 down -- pays the policy to fight the reference instead
     # of holding a posture. The clamp is a wall, so depth is honest now: 0.12

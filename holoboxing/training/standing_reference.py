@@ -168,6 +168,21 @@ class CrouchReference:
     MODES = ("offset", "clamp")
     LIMIT = 0.60
     BACK_LIMIT = 0.15
+    # The deepest pelvis height the legs can *make* with the sole flat, in
+    # metres above the floor. Not a tuning knob: it is FK on the 29dof boxing
+    # URDF with the ONNX default joint vector, walking hip_pitch / knee /
+    # ankle_pitch down the chain until the ankle-pitch joint reaches its own
+    # lower limit (-0.87267 rad) -- knee 1.812, hip -0.940, and 0.496 m of
+    # pelvis. Past it the heels have to lift, which is a different posture.
+    #
+    # This number is the answer to "why does the pelvis not move". A clamp at
+    # base - depth = 0.36 asks for 0.136 m that does not exist, and the frozen
+    # tracker answers an impossible root-relative pelvis with a compromise: the
+    # run with that ceiling measured 0.58, i.e. it delivered 0.126 of a 0.346
+    # ask and stopped 0.084 m above the floor it could actually have reached.
+    # Asking for the floor is not a weaker command; it is the only one the body
+    # can honour, and it goes 8 cm deeper than asking for the impossible.
+    FOOT_FLOOR = 0.496
     # A stance has to be above the 0.30 m fall line to be a stance at all, and
     # no humanoid pelvis sits at 1.2 m. Anything outside is a typo in the unit.
     BASE_RANGE = (0.30, 1.20)

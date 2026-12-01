@@ -119,20 +119,33 @@ class CrouchReference:
     ``base - depth`` is then directly comparable to the 0.30 m fall line.
 
     The mechanism has to go through the reference, not the world. The 225D
-    target is (5 frames) x (pelvis, 2 wrists, 2 ankles) relative to the
-    current root, so lowering the pelvis z alone keeps the ankles planted and
-    makes the lower controller flex the knees -- a squat. Moving the whole
-    reference down in world space (or moving the root the solver is told
-    about) would drive the feet through the floor instead, which reads as a
-    fall, not as a crouch. Hands are deliberately left alone: body down,
-    guard up.
+    target is (5 frames) x (pelvis, 2 wrists, 2 ankles), so lowering the pelvis
+    z alone keeps the ankles planted and makes the lower controller flex the
+    knees -- a squat. Moving the whole reference down in world space would drive
+    the feet through the floor instead, which reads as a fall, not as a crouch.
+    Hands are deliberately left alone: body down, guard up.
 
-    Depth is metres and single-variable by design, but it is a *pull*, not a
-    setpoint: the target is always ``depth`` below the live pelvis, so the
-    body descends until the legs run out of travel. Measured on the opponent
-    at 70% tracking (0.12 m asked, 0.0845 m delivered) and 0.40 m asked
-    landing at 0.223 m -- 56%. Read the achieved drop off ``pelvis_h`` and
-    ``knee``, never off the flag.
+    The *root* is the half that took two attempts. ``anchor`` is not a
+    translation, it is the frame the controller is told the body stands in:
+    ``build_link_observation`` feeds the network ``target = ref_pos - anchor``,
+    so a pelvis row moved down without ``anchor`` is not a squat command, it is
+    a command for a body whose pelvis hangs 21 cm below its own root. On this
+    robot the root *is* the pelvis, so the legs would have to be 21 cm longer
+    than the skeleton allows, and the tracker answers with a compromise: knees
+    at 1.66 rad where the pose needs 1.81, hips at -0.84, every joint part of
+    the way there, and the height refused -- ``opponent_pelvis_h`` 0.58 against
+    a 0.496 ceiling, which reads as "the pelvis barely moves". The row and the
+    frame have to fall together: ``anchor`` and ``height`` drop by the same
+    ``drop``, which leaves ``pelvis - root`` at zero by construction and puts
+    the ankles ``gap - drop`` below the root -- the flat-foot squat, expressed
+    in the only coordinates the network can build it from.
+
+    Depth is metres and single-variable by design. Before the root was moved
+    with the pelvis, the delivered drop was a fraction of the ask -- 0.12 asked
+    landed 0.0845, 0.40 asked landed 0.223 -- and those two numbers are still
+    the lower bound to compare a run against: the shortfall was the root
+    disagreement, not the legs. Read the achieved drop off ``pelvis_h`` and
+    ``knee``, never off the flag, and read it against ``FOOT_FLOOR`` below.
 
     Two ceilings, and they mean different things. 0.20 is where the *knee*
     solution stops reading as a squat and starts reading as a sit-down, so it
@@ -280,12 +293,14 @@ class CrouchReference:
         # Out of place: ``position`` arrives from ``decode_c`` and is shared
         # with whoever else reads the reference this step.
         position = position.clone()
+        anchor = anchor.clone()
+        height = height.clone()
         rows = slice(self.role, None, 2)
         if self.back:
             self._sit_back(position, rows, measured)
         pelvis = position[rows, :, PELVIS, 2]
         if self.mode == "offset":
-            position[rows, :, PELVIS, 2] = pelvis - self.depth
+            lowered = pelvis - self.depth
             self.engaged.fill_(1.0)
         else:
             # Absolute ceiling above the floor this role stands on. ``height``
@@ -301,13 +316,34 @@ class CrouchReference:
             ceiling = (
                 anchor[rows, 2:3] - height[rows] + (self.base - self.depth)
             )
-            capped = torch.minimum(pelvis, ceiling)
-            if capped.shape != pelvis.shape:
+            lowered = torch.minimum(pelvis, ceiling)
+            if lowered.shape != pelvis.shape:
                 raise ValueError(
                     "Crouch ceiling broadcast to "
-                    f"{tuple(capped.shape)} against a {tuple(pelvis.shape)} "
+                    f"{tuple(lowered.shape)} against a {tuple(pelvis.shape)} "
                     "pelvis -- check the axis added to the ceiling"
                 )
-            self.engaged.copy_((capped < pelvis - 1e-6).float().mean(-1))
-            position[rows, :, PELVIS, 2] = capped
+            self.engaged.copy_((lowered < pelvis - 1e-6).float().mean(-1))
+        # The root has to fall with the pelvis, and this is the half that was
+        # missing. ``decode_c`` expresses every world target relative to the
+        # *root*, and the controller turns them back into root-relative rows
+        # with ``reference_root_pos = anchor``. Lowering the pelvis row alone
+        # therefore does not ask for a squat: it asks for a body whose root
+        # sits ``depth`` metres above its own pelvis -- on this robot the root
+        # *is* the pelvis, so the observation says the legs are 21 cm longer
+        # than the skeleton can make them, and the tracker answers with the
+        # compromise that produced the report "the pelvis barely moves":
+        # measured 0.58 against a 0.496 ceiling, knees at 1.66 rad where the
+        # pose needs 1.81, every joint part of the way there and the height
+        # refused. Dropping ``anchor`` and ``height`` by the same amount keeps
+        # ``pelvis - root = 0`` (unchanged by construction) and moves the
+        # ankles to ``gap - depth`` below the root, which is exactly the
+        # flat-foot squat the legs can hold.
+        drop = (pelvis - lowered).mean(-1)
+        position[rows, :, PELVIS, 2] = lowered
+        anchor[rows, 2] -= drop
+        # ``height`` is the reference root's own height above the floor, so it
+        # falls by the same amount: ``anchor - height`` is the ground and the
+        # ground does not move.
+        height[rows] -= drop[:, None]
         return position, quaternion, anchor, height

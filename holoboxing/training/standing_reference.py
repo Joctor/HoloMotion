@@ -347,7 +347,40 @@ class CrouchReference:
         # ``pelvis - root = 0`` (unchanged by construction) and moves the
         # ankles to ``gap - depth`` below the root, which is exactly the
         # flat-foot squat the legs can hold.
-        drop = (pelvis - lowered).mean(-1)
+        # Frame 0, not the mean of the five. There is one ``anchor`` per env
+        # because the lower controller takes one reference root, so the drop
+        # has to be chosen for the whole horizon -- and the horizon only
+        # agrees when the reference is static. For the standing opponent all
+        # five frames are the same locked pose, so frame 0, the mean and the
+        # maximum are the same number and this distinction does not exist.
+        # For *our* reference the five frames are the policy's own 0.1 s of
+        # future, and clipping them to one ceiling leaves the parenthesised
+        # term unequal: a 4 cm downward ramp averages to 2 cm, which drops the
+        # root 2 cm too little and hands the tracker a reference whose future
+        # frames *rise* 2 cm -- the opposite of what was asked, and against a
+        # tracker that is following this at 50 Hz. Frame 0 is the only one
+        # that has to coincide with the root, because it is the one being
+        # tracked now.
+        # Measured pelvis, not the emitted row. The emitted pelvis row is
+        # ``measured + delta``, where ``delta`` is the policy's own standing
+        # disagreement with the body -- a tracker that under-shoots leaves the
+        # policy asking for a body it never got, and ``delta`` is that gap
+        # (decoded frame 0 minus measured). Dropping the root by
+        # ``decoded - ceiling`` therefore leaves ``pelvis_row - anchor ==
+        # delta``, handing the tracker a reference whose pelvis sits ``delta``
+        # above its own root. On a robot whose root *is* the pelvis, that is an
+        # unsatisfiable first row plus a "your legs are delta shorter than the
+        # skeleton" lie -- the mirror image of the bug this drop was added to
+        # fix -- and the two errors fight: the pelvis row says stand taller,
+        # the ankle rows say fold. Measured instead, ``pelvis_row - anchor`` is
+        # zero by construction whatever the policy is asking for, and the
+        # ankles land at ``-(base - depth)`` below the root, which is the only
+        # reference the legs can answer. The sandbag's rows are one locked
+        # pose, so ``delta`` is zero there and this is a no-op on that side --
+        # which is exactly why 0.21 m of ceiling delivers 0.512 m of sandbag
+        # pelvis while our own clamp, on a reference that does carry a delta,
+        # delivered about a third of what it asked for.
+        drop = measured["position"][rows, 0, 2] - lowered[:, 0]
         position[rows, :, PELVIS, 2] = lowered
         anchor[rows, 2] -= drop
         # ``height`` is the reference root's own height above the floor, so it

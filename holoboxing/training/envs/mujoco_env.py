@@ -194,6 +194,9 @@ class MujocoSandbagEnv:
         *,
         standing_reference=None,
         opponent_crouch=0.0,
+        opponent_crouch_back=0.0,
+        opponent_crouch_mode="offset",
+        opponent_crouch_base=0.71,
         self_crouch=0.0,
         self_crouch_back=0.0,
         self_crouch_base=0.71,
@@ -212,8 +215,26 @@ class MujocoSandbagEnv:
         # ``TrainConfig`` field, so old checkpoints keep resuming. See
         # ``CrouchReference`` for why the offset goes on the pelvis rather
         # than on the root.
+        #
+        # ``mode`` and ``back`` exist because the offset saturates and folds.
+        # The offset is a *pull* -- "go this far below where you are" -- so
+        # the delivered drop grows slower than the ask (0.12 -> 0.0845 is 70%,
+        # 0.40 -> 0.223 is 56%) and the shortfall is spent on knees sliding
+        # forward under pinned ankles, i.e. a fold. Two knobs fix the two
+        # halves separately: ``back`` sits the hips behind the feet so the
+        # knees can fold under an upright torso, and ``mode="clamp"`` turns
+        # the depth into a ceiling measured from the floor, which is honest
+        # where the pull is not. Defaults keep every archived opponent exactly
+        # as it was -- offset, no sit-back -- so a run is only different when
+        # it says so on the command line.
         self.opponent_crouch = CrouchReference(
-            opponent_crouch, worlds, device, role=1, mode="offset"
+            opponent_crouch,
+            worlds,
+            device,
+            role=1,
+            mode=opponent_crouch_mode,
+            back=opponent_crouch_back,
+            base=opponent_crouch_base,
         )
         # The same distortion applied to *our* reference, in the one mode that
         # cannot be answered: the pelvis row of the action is a residual

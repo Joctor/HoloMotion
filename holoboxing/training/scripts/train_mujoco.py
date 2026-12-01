@@ -124,6 +124,15 @@ def train(args, config, *, time_budget=None):
         config.seed,
         standing_reference=standing,
         opponent_crouch=float(getattr(args, "opponent_crouch", 0.0) or 0.0),
+        opponent_crouch_back=float(
+            getattr(args, "opponent_crouch_back", 0.0) or 0.0
+        ),
+        opponent_crouch_mode=str(
+            getattr(args, "opponent_crouch_mode", "offset") or "offset"
+        ),
+        opponent_crouch_base=float(
+            getattr(args, "opponent_crouch_base", 0.71) or 0.71
+        ),
         self_crouch=float(getattr(args, "self_crouch", 0.0) or 0.0),
         self_crouch_back=float(
             getattr(args, "self_crouch_back", 0.0) or 0.0
@@ -144,6 +153,14 @@ def train(args, config, *, time_budget=None):
         args.output / "opponent_crouch.json",
         {
             "training": env.opponent_crouch.depth,
+            "mode": env.opponent_crouch.mode,
+            "back": env.opponent_crouch.back,
+            "base": env.opponent_crouch.base,
+            # The height the clamp holds the opponent at, read from the floor.
+            # Meaningless in offset mode (that mode has no ceiling, which is
+            # exactly why it saturates) but recorded either way so a directory
+            # always says which question the run asked.
+            "ceiling_abs": env.opponent_crouch.base - env.opponent_crouch.depth,
             "eval": env.opponent_crouch.depth
             if eval_crouch is None
             else float(eval_crouch),
@@ -175,6 +192,16 @@ def train(args, config, *, time_budget=None):
         json.dumps(
             {
                 "opponent_crouch": env.opponent_crouch.depth,
+                # Offset vs clamp is the difference between "go this far below
+                # where you are" (saturating, 70% then 56%) and "be no taller
+                # than this" (honest). A delivered height read without this
+                # number looks like a tracking failure in one mode and a
+                # working posture in the other.
+                "opponent_crouch_mode": env.opponent_crouch.mode,
+                "opponent_crouch_back": env.opponent_crouch.back,
+                "opponent_crouch_ceiling": round(
+                    env.opponent_crouch.base - env.opponent_crouch.depth, 3
+                ),
                 "self_crouch": env.self_crouch.depth,
                 "self_crouch_back": env.self_crouch.back,
                 "self_crouch_mode": env.self_crouch.mode,
@@ -222,6 +249,13 @@ def train(args, config, *, time_budget=None):
                     if getattr(args, "eval_crouch", None) is None
                     else float(args.eval_crouch)
                 ),
+                # Only the depth may differ between trainer and readout; the
+                # shape of the posture may not, or the two numbers are not
+                # measuring the same opponent. Same rule as the ego's
+                # sit-back below.
+                opponent_crouch_back=env.opponent_crouch.back,
+                opponent_crouch_mode=env.opponent_crouch.mode,
+                opponent_crouch_base=env.opponent_crouch.base,
                 # Default to the training posture: a readout that lets the
                 # policy stand measures a fighter that will not exist in the
                 # match it is being prepared for. Pass 0 explicitly to ask the

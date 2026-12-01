@@ -301,6 +301,56 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
+        "--opponent-crouch-back",
+        type=float,
+        default=0.0,
+        help=(
+            "with --opponent-crouch, also sit the opponent's reference pelvis "
+            "this many metres back, away from us, in the floor plane "
+            "(0 = straight down). Same argument as --self-crouch-back and for "
+            "the same reason: with the feet pinned and the hips directly "
+            "above them, depth can only be spent by driving the knees forward "
+            "and folding the torso over them, which is a fold and not a "
+            "squat. Hips back lets the knees fold under a torso that stays "
+            "upright, so the same depth is reachable without the 7 deg of "
+            "extra lean that 0.40 m produced. The cost is 0.10 m of extra "
+            "gap, which the range attractor at 0.80 m is already pulling "
+            "against. Read the delivered posture off opponent_pelvis_h and "
+            "opponent_tilt_deg, never off this flag."
+        ),
+    )
+    parser.add_argument(
+        "--opponent-crouch-mode",
+        choices=("offset", "clamp"),
+        default="offset",
+        help=(
+            "how --opponent-crouch is applied. 'offset' (default, what every "
+            "archived run used) takes the depth off the live pelvis every "
+            "step: a pull, so it saturates -- 0.12 delivered 0.0845 and 0.40 "
+            "delivered 0.223. 'clamp' caps the reference pelvis at "
+            "``--opponent-crouch-base`` minus the depth, measured from the "
+            "floor: a wall, so the ask is the delivered height and the low "
+            "end becomes reachable. Use 'clamp' whenever the question is "
+            "'how low can it go', 'offset' whenever the numbers have to stay "
+            "comparable to earlier runs. Requires a standing (sandbag) "
+            "opponent to be worth anything -- in selfplay the opponent is "
+            "built from its own weights and the depth is a bid it can answer."
+        ),
+    )
+    parser.add_argument(
+        "--opponent-crouch-base",
+        type=float,
+        default=0.71,
+        help=(
+            "the opponent's standing pelvis height, in metres above the "
+            "floor, that --opponent-crouch-mode clamp measures the ceiling "
+            "from. Only read by 'clamp'. 0.71 is the nominal G1 stance; a "
+            "sandbag measured at opponent_pelvis_h 0.696 should be given "
+            "0.696, otherwise the ceiling is that much off and the readout "
+            "disagrees with the flag by 1.4 cm."
+        ),
+    )
+    parser.add_argument(
         "--eval-crouch",
         type=float,
         default=None,
@@ -547,6 +597,38 @@ def main(argv=None):
                 "stops reading as a squat, and past 0.60 the offset stops "
                 "being a posture probe and starts being a fall command"
             )
+    if not 0.0 <= args.opponent_crouch_back <= 0.15:
+        parser.error(
+            "--opponent-crouch-back must lie in [0, 0.15] m; past 0.15 the "
+            "pelvis sits behind the heel line by more than a foot length and "
+            "the squat turns into a step back"
+        )
+    if args.opponent_crouch_back and not args.opponent_crouch:
+        parser.error(
+            "--opponent-crouch-back has no meaning without --opponent-crouch"
+        )
+    if not 0.30 <= args.opponent_crouch_base <= 1.20:
+        parser.error(
+            "--opponent-crouch-base must lie in [0.30, 1.20] m: it is the "
+            "opponent's standing pelvis height, and 0.30 is the fall line"
+        )
+    if (
+        args.opponent_crouch_mode == "clamp"
+        and args.opponent_crouch
+        and args.opponent_crouch_base - args.opponent_crouch < 0.30
+    ):
+        # Height-only referee rule (``evaluation/runtime/fall_rules.py``): both
+        # fighters are checked against 0.30 m, the sandbag included. A ceiling
+        # under the line is not a deep squat, it is a command that ends the
+        # round on the first step -- and the policy would learn that a low
+        # opponent is a free point rather than a target to hit.
+        parser.error(
+            f"--opponent-crouch {args.opponent_crouch} under "
+            f"--opponent-crouch-base {args.opponent_crouch_base} puts the "
+            f"opponent's ceiling at "
+            f"{args.opponent_crouch_base - args.opponent_crouch:.3f} m, below "
+            "the 0.30 m fall line"
+        )
     if args.eval_crouch is not None and not args.eval_interval:
         parser.error("--eval-crouch requires --eval-interval")
     # 0.30, not the 0.60 probe ceiling: the ceiling sits at base - depth, so

@@ -367,6 +367,44 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
+        "--opponent-jab-period",
+        type=float,
+        default=0.0,
+        help=(
+            "seconds between the sandbag's punches (0 = it does not punch). "
+            "The sandbag's reference is one locked pose rewritten every step, "
+            "so every point it has ever scored was one we walked into "
+            "(conceded_round 0.00-0.03 while we scored 42-50). This puts "
+            "travel on one wrist row -- guard, extend, hold, retract, hands "
+            "alternating, phase drawn per world -- and leaves the crouch, the "
+            "pelvis and the reward untouched, so a run with and without it "
+            "differs by one variable. A punch takes 0.56 s, so the floor is "
+            "that; 1.0-1.4 s is a work rate a fighter has to answer without "
+            "the round becoming a metronome. Requires --training-mode "
+            "standing: in selfplay the opponent's reference is its own policy "
+            "output and a scripted arm on top of it is two controllers on one "
+            "joint."
+        ),
+    )
+    parser.add_argument(
+        "--opponent-jab-reach",
+        type=float,
+        default=0.26,
+        help=(
+            "how far, in metres, the sandbag's fist travels forward from its "
+            "guard at full extension. 0.26 puts the glove across the gap the "
+            "crouched pair actually holds (0.83 m between chests, a guard "
+            "already ~0.25 m in front of each chest). Peak fist speed is "
+            "1.5 * reach / 0.18 s, so 0.26 is 2.2 m/s and 0.50 is 4.2 -- read "
+            "that against the 5 N*s the referee wants for a point in our own "
+            "6.8 N*s punches, because it means this arm is a perturbation and "
+            "a timing threat, not a scoring one: it will move our guard, not "
+            "our scoreboard. Judge it on ego/conceded_round and "
+            "ego/reward/taken_point together, and on whether the policy's "
+            "answer to it is a real defence."
+        ),
+    )
+    parser.add_argument(
         "--eval-crouch",
         type=float,
         default=None,
@@ -629,6 +667,30 @@ def main(argv=None):
             "--opponent-crouch-base must lie in [0.30, 1.20] m: it is the "
             "opponent's standing pelvis height, and 0.30 is the fall line"
         )
+    if args.opponent_jab_period:
+        # Keep in step with ``JabReference.CYCLE``. A period shorter than one
+        # punch never returns the arm to the guard, so the reference becomes a
+        # permanently extended arm -- a push, not a jab, and one the policy
+        # cannot lose to.
+        if not 0.56 <= args.opponent_jab_period <= 5.0:
+            parser.error(
+                "--opponent-jab-period must lie in [0.56, 5.0] s: below 0.56 "
+                "the arm never returns to the guard, and above 5 s the target "
+                "has stopped moving (use 0 to say that)"
+            )
+        if not 0.05 <= args.opponent_jab_reach <= 0.60:
+            parser.error(
+                "--opponent-jab-reach must lie in [0.05, 0.60] m; past 0.60 "
+                "the fist is beyond the arm's own length and the reference "
+                "stops being a pose the tracker can reach"
+            )
+        if args.training_mode != "standing":
+            parser.error(
+                "--opponent-jab-period requires --training-mode standing: in "
+                "selfplay the opponent's reference is its own policy output, "
+                "and a scripted arm on top of that is two controllers on one "
+                "joint"
+            )
     if (
         args.opponent_crouch_mode == "clamp"
         and args.opponent_crouch

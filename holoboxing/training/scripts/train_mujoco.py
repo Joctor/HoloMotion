@@ -133,6 +133,12 @@ def train(args, config, *, time_budget=None):
         opponent_crouch_base=float(
             getattr(args, "opponent_crouch_base", 0.71) or 0.71
         ),
+        opponent_jab_period=float(
+            getattr(args, "opponent_jab_period", 0.0) or 0.0
+        ),
+        opponent_jab_reach=float(
+            getattr(args, "opponent_jab_reach", 0.26) or 0.26
+        ),
         self_crouch=float(getattr(args, "self_crouch", 0.0) or 0.0),
         self_crouch_back=float(
             getattr(args, "self_crouch_back", 0.0) or 0.0
@@ -220,6 +226,15 @@ def train(args, config, *, time_budget=None):
                 # `--self-crouch-base` is not this checkpoint's stance.
                 "self_crouch_ceiling": round(
                     env.self_crouch.base - env.self_crouch.depth, 3
+                ),
+                # Whether the target is a threat or a target. Not recoverable
+                # from any metric afterwards: a jab that misses and a jab that
+                # was never thrown both read as conceded_round 0.
+                "opponent_jab_period": (
+                    None if env.opponent_jab is None else env.opponent_jab.period
+                ),
+                "opponent_jab_reach": (
+                    None if env.opponent_jab is None else env.opponent_jab.reach
                 ),
             }
         ),

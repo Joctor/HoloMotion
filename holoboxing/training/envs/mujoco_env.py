@@ -28,7 +28,7 @@ from holoboxing.training.envs.nonfinite import (
 from holoboxing.training.envs.onnx_lower import OnnxLower
 from holoboxing.training.rsl_rl.algorithms.ppo import require_finite
 from holoboxing.training.rsl_rl.modules.amp import amp_frame
-from holoboxing.training.standing_reference import CrouchReference
+from holoboxing.training.standing_reference import CrouchReference, JabReference
 from holoboxing.training.tasks.combat.config.sandbag import (
     AGENTS,
     BODY_NAMES,
@@ -197,6 +197,8 @@ class MujocoSandbagEnv:
         opponent_crouch_back=0.0,
         opponent_crouch_mode="offset",
         opponent_crouch_base=0.71,
+        opponent_jab_period=0.0,
+        opponent_jab_reach=0.26,
         self_crouch=0.0,
         self_crouch_back=0.0,
         self_crouch_base=0.71,
@@ -254,12 +256,37 @@ class MujocoSandbagEnv:
             back=self_crouch_back,
             base=self_crouch_base,
         )
+        # A held posture is not a threat: every point the sandbag has scored
+        # against us so far was one we walked into. This is the cheapest way
+        # to put travel on its arm without touching the crouch or the reward,
+        # so a run with it answers one question -- what happens when the
+        # target moves toward us. Off by default (period 0) and only built
+        # when asked, so every archived opponent keeps exactly the reference
+        # it was trained against.
+        self.opponent_jab = (
+            JabReference(
+                worlds,
+                device,
+                role=1,
+                period=opponent_jab_period,
+                reach=opponent_jab_reach,
+            )
+            if opponent_jab_period > 0.0
+            else None
+        )
         self.reference_overrides = tuple(
             item
             for item in (
                 standing_reference,
                 self.self_crouch,
                 self.opponent_crouch,
+                # Last, and it has to be: the standing hold rewrites every
+                # opponent row on every step, so a jab placed above it would
+                # be erased before the controller ever saw it. The crouch and
+                # the jab do not overlap (pelvis row vs wrist rows), which is
+                # why their order does not matter -- only that both come after
+                # the hold.
+                self.opponent_jab,
             )
             if item is not None
         )

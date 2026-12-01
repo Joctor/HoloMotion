@@ -18,6 +18,13 @@ ANKLES = tuple(
     for index, name in enumerate(INPUT_LINK_NAMES)
     if name.endswith("ankle_roll_link")
 )
+# The two hands, in contract order. ``JabReference`` offsets exactly one of
+# them per cycle, so the order is the alternation order (left first).
+WRISTS = tuple(
+    index
+    for index, name in enumerate(INPUT_LINK_NAMES)
+    if name.endswith("wrist_yaw_link")
+)
 
 
 class WorldStandingReference:
@@ -361,30 +368,147 @@ class CrouchReference:
         # tracker that is following this at 50 Hz. Frame 0 is the only one
         # that has to coincide with the root, because it is the one being
         # tracked now.
-        # Measured pelvis, not the emitted row. The emitted pelvis row is
-        # ``measured + delta``, where ``delta`` is the policy's own standing
-        # disagreement with the body -- a tracker that under-shoots leaves the
-        # policy asking for a body it never got, and ``delta`` is that gap
-        # (decoded frame 0 minus measured). Dropping the root by
-        # ``decoded - ceiling`` therefore leaves ``pelvis_row - anchor ==
-        # delta``, handing the tracker a reference whose pelvis sits ``delta``
-        # above its own root. On a robot whose root *is* the pelvis, that is an
-        # unsatisfiable first row plus a "your legs are delta shorter than the
-        # skeleton" lie -- the mirror image of the bug this drop was added to
-        # fix -- and the two errors fight: the pelvis row says stand taller,
-        # the ankle rows say fold. Measured instead, ``pelvis_row - anchor`` is
-        # zero by construction whatever the policy is asking for, and the
-        # ankles land at ``-(base - depth)`` below the root, which is the only
-        # reference the legs can answer. The sandbag's rows are one locked
-        # pose, so ``delta`` is zero there and this is a no-op on that side --
-        # which is exactly why 0.21 m of ceiling delivers 0.512 m of sandbag
-        # pelvis while our own clamp, on a reference that does carry a delta,
-        # delivered about a third of what it asked for.
-        drop = measured["position"][rows, 0, 2] - lowered[:, 0]
+        # Emitted row, not the measured pelvis. This was tried the other way
+        # (``measured - lowered``) on the theory that the policy's own request
+        # stands above the body it has, which would leave ``pelvis - anchor``
+        # equal to that gap and ask for a shorter leg. Measured, 3656-3665
+        # against the same checkpoint: our pelvis finished at 0.635 against
+        # 0.634, knee 1.247 against 1.260 -- identical -- so the gap is zero
+        # and the theory was wrong. The sandbag was not unaffected: its rows
+        # are one locked pose from reset, so its "gap" is the sag between that
+        # pose and where it actually stands (0.19 m), and switching the base
+        # moved it from 0.512 with 13.5 deg of tilt to 0.546 with 24.3 deg,
+        # i.e. it stopped squatting and started folding. Kept as the emitted
+        # row for that measurement; the third of the depth our own clamp
+        # delivers is not bookkeeping and is still unexplained.
+        drop = (pelvis - lowered)[:, 0]
         position[rows, :, PELVIS, 2] = lowered
         anchor[rows, 2] -= drop
         # ``height`` is the reference root's own height above the floor, so it
         # falls by the same amount: ``anchor - height`` is the ground and the
         # ground does not move.
         height[rows] -= drop[:, None]
+        return position, quaternion, anchor, height
+
+
+class JabReference:
+    """Give the standing opponent's arm travel instead of only a hold.
+
+    ``WorldStandingReference`` locks one pose at reset and rewrites it every
+    step, so the sandbag has no way to score except for us to walk into its
+    glove: with it, ``conceded_round`` sat at 0.00-0.03 while we scored 42-50.
+    A target that never moves can answer "can you reach a lowered opponent",
+    never "does that opponent break your stance", and the second question is
+    the one the crouch experiment was actually asking. This writes one wrist
+    row of its own role and nothing else -- not the pelvis, not the crouch,
+    not the reward -- so a run with and without it differs by one variable.
+
+    Choices that are not free:
+
+    * Per-frame evaluation of the horizon (``u + frame * dt``), not one value
+      copied into all five frames. The reference is 0.1 s of future; writing
+      the same extension into every frame asks the tracker to *hold* it for
+      80 ms, which is a different motion from the one intended and reads as a
+      fist that teleports once per cycle.
+    * Aim measured pelvis to pelvis, same reason ``CrouchReference._sit_back``
+      measures its direction: the fighters swap sides between resets and the
+      arena is symmetric, so a world axis points backwards half the time.
+    * Hands alternate per cycle. A single hand is a lateral bias the policy
+      can learn around -- half of its guard would never face a threat -- and
+      against a symmetric opponent that is a bug, not a drill.
+    * Phase drawn per world at reset. Sharing one clock across 4096 worlds
+      puts every jab on the same control step, which the advantage function
+      can memorise as a periodic signal instead of defending as a threat.
+    """
+
+    # Time budget of one punch, in seconds: out, at full extension, back.
+    # Fixed in code rather than exposed, because they are what a boxing jab
+    # is, not knobs -- the period is the knob, and it has to fit them.
+    EXTEND = 0.18
+    HOLD = 0.04
+    RETRACT = 0.34
+    CYCLE = EXTEND + HOLD + RETRACT
+
+    def __init__(
+        self,
+        num_envs,
+        device,
+        *,
+        role=1,
+        period,
+        reach,
+        dt=0.02,
+    ):
+        if role not in (0, 1) or type(num_envs) is not int or num_envs < 1:
+            raise ValueError("Invalid jab role or environment count")
+        if not period >= self.CYCLE:
+            raise ValueError(
+                f"Jab period {period} s cannot fit a {self.CYCLE} s punch; "
+                "below that the arm never returns to the guard"
+            )
+        if not reach > 0.0:
+            raise ValueError("Jab reach must be positive")
+        if not dt > 0.0:
+            raise ValueError("Jab needs the control period it advances by")
+        self.role, self.num_envs = role, num_envs
+        self.period, self.reach, self.dt = float(period), float(reach), float(dt)
+        self.clock = torch.zeros(num_envs, device=device)
+
+    def reset(self, ids):
+        """Fresh phase, so the worlds do not punch in unison."""
+        self.clock[ids] = (
+            torch.rand(len(ids), device=self.clock.device) * self.period
+        )
+
+    @staticmethod
+    def _smooth(x):
+        """C1 ramp on [0, 1]: zero slope at both ends, so the corners of the
+        cycle are corners in position but not in velocity."""
+        x = x.clamp(0.0, 1.0)
+        return x * x * (3.0 - 2.0 * x)
+
+    def _profile(self, u):
+        """0 at the guard, 1 at full extension, three smooth segments."""
+        out = torch.where(
+            u <= self.EXTEND, self._smooth(u / self.EXTEND), torch.ones_like(u)
+        )
+        out = torch.where(
+            u <= self.EXTEND + self.HOLD,
+            out,
+            1.0 - self._smooth((u - self.EXTEND - self.HOLD) / self.RETRACT),
+        )
+        return torch.where(
+            u <= self.CYCLE, out, torch.zeros_like(u)
+        ).clamp(0.0, 1.0)
+
+    @torch.no_grad()
+    def apply(self, measured, position, quaternion, anchor, height):
+        # Same rule as the crouch: the reference is shared with whoever else
+        # reads it this step, so the edit happens on a copy.
+        position = position.clone()
+        rows, theirs = slice(self.role, None, 2), slice(1 - self.role, None, 2)
+        toward = (
+            measured["position"][theirs, 0, :2]
+            - measured["position"][rows, 0, :2]
+        )
+        forward = toward / toward.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        frames = torch.arange(5, device=self.clock.device, dtype=self.clock.dtype)
+        # Each of the five frames is a moment inside the punch, not a copy of
+        # the first one. ``clock`` is the frame-0 time and is never wrapped:
+        # the phase is what has to be periodic, the clock is what the hand
+        # alternation is counted from. Wrapping the clock here would make
+        # ``clock / period`` a constant zero, i.e. one hand for the whole run.
+        profile = self._profile(
+            torch.remainder(
+                self.clock[:, None] + frames[None, :] * self.dt, self.period
+            )
+        )
+        amount = self.reach * profile
+        hand = torch.remainder((self.clock / self.period).floor(), 2).long()
+        for index, link in enumerate(WRISTS):
+            weight = (hand == index).to(amount.dtype)
+            position[rows, :, link, :2] += (
+                forward[:, None, :] * (amount * weight[:, None])[..., None]
+            )
+        self.clock = self.clock + self.dt
         return position, quaternion, anchor, height

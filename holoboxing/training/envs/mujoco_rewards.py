@@ -425,6 +425,33 @@ def terms(
             rewards.upright_reward,
             dict(asset_cfg=own, free_tilt_deg=20.0),
         ),
+        # The income side of the posture: until this existed, being low and
+        # leaning forward was charged by the two terms above and paid by
+        # nothing, so the equilibrium was 0.69 m at 16 deg -- a fighter whose
+        # target sits 0.18 m under its own gloves. The measured opponent at
+        # 0.51 m holds its target *inside* its guard, which is the asymmetry
+        # the exchange log shows. Weight 0.35 x 0.02 x 3000 steps is at most
+        # 21 per round, about a third of a scoring rate, so it can move a
+        # stance without outbidding the points.
+        #
+        # Read it against ``balance_margin``: the height factor peaks at 0.51
+        # and the margin is free above 0.45, so the two are compatible at the
+        # peak and the margin wins below it. If a run instead settles at 0.55
+        # with points flat, the pose is being bought and not used -- the guard
+        # factor is the half that makes it cost something.
+        (
+            "low_forward_guard",
+            0.35,
+            rewards.low_forward_guard_reward,
+            dict(
+                asset_cfg=own,
+                low_m=0.51,
+                low_sigma=0.05,
+                pitch_deg=18.0,
+                pitch_sigma=10.0,
+                guard_front_m=0.15,
+            ),
+        ),
         (
             "com_support",
             -1.5,

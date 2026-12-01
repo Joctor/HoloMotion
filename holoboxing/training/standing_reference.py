@@ -453,6 +453,13 @@ class JabReference:
         self.role, self.num_envs = role, num_envs
         self.period, self.reach, self.dt = float(period), float(reach), float(dt)
         self.clock = torch.zeros(num_envs, device=device)
+        # Commanded extension of the current frame, in metres, published for
+        # the log. Without it "the sandbag did not punch" and "the tracker
+        # refused the punch" are the same 0.0 in every one of the 127 columns,
+        # which is exactly how a whole round gets spent arguing about whether
+        # the flag was even set. Command on the left, measured wrist speed on
+        # the right, and the two answer different questions.
+        self.last_amount = torch.zeros(num_envs, device=device)
 
     def reset(self, ids):
         """Fresh phase, so the worlds do not punch in unison."""
@@ -511,4 +518,7 @@ class JabReference:
                 forward[:, None, :] * (amount * weight[:, None])[..., None]
             )
         self.clock = self.clock + self.dt
+        # Frame 0 only, and the commanded amount rather than a realised one:
+        # the point of publishing it is to be independent of what the body did.
+        self.last_amount = amount[:, 0]
         return position, quaternion, anchor, height

@@ -1267,6 +1267,23 @@ class MujocoSandbagEnv:
                 "contact": (
                     self.scorer.peak_impulse(index) > 0.05
                 ).float(),
+                # Only the opponent, and only when a scripted punch exists, so
+                # every earlier run keeps its exact column set. The pair is the
+                # whole point: ``jab_cmd`` is what the reference asked for this
+                # step (0.0 means the flag is off), ``wrist_speed`` is what the
+                # body actually produced. Commanded 0.26 m with a wrist at
+                # 0.05 m/s is a tracker problem; commanded 0.0 is a wiring
+                # problem; and from ``opponent_tilt_deg`` alone the two are
+                # indistinguishable -- which is how one whole round went into
+                # guessing whether the jab had been switched on at all.
+                **(
+                    {
+                        "jab_cmd": self.opponent_jab.last_amount,
+                        "wrist_speed": punch_speed(self, agent),
+                    }
+                    if index == 1 and self.opponent_jab is not None
+                    else {}
+                ),
                 # Points awarded on this step, unscaled. The cumulative
                 # ``score`` above is a running total whose meaning depends on
                 # where in the episode the sample was taken, so it cannot be

@@ -1009,6 +1009,25 @@ class OnPolicyRunner:
                             "hip_pitch", empty
                         )
                     ),
+                    # The two halves of "did the sandbag actually punch". Both
+                    # are absent from every run that had no scripted arm, so
+                    # they read as a clean 0.000 rather than a missing column
+                    # -- a 0.000 ``jab_cmd`` is the answer "the flag was not
+                    # set", which is a different finding from a 0.26 m command
+                    # arriving as a 0.05 m/s wrist. Max over the worlds on the
+                    # speed because the phase is drawn per world: at any step
+                    # some world is mid-extension, so the peak of the profile
+                    # is on screen every step instead of in two windows of
+                    # three. ``jab_cmd`` stays a mean: its mean over the cycle
+                    # is the duty cycle, which is what a threat level is.
+                    "opponent_jab_cmd": mean_valid(
+                        self.env.metrics.get(mirror, {}).get("jab_cmd", empty)
+                    ),
+                    "opponent_wrist_speed": max_valid(
+                        self.env.metrics.get(mirror, {}).get(
+                            "wrist_speed", empty
+                        )
+                    ),
                     # Posture of both fighters is above; this one is the
                     # self-crouch cap's own accounting. ``pelvis_h`` says the
                     # body went down; it cannot say whether the policy agreed.

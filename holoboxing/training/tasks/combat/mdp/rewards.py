@@ -1515,6 +1515,84 @@ def com_support_reward(
     return (excess / span).square().clamp(max=limit)
 
 
+def low_forward_guard_reward(
+    env,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    low_m: float = 0.51,
+    low_sigma: float = 0.05,
+    pitch_deg: float = 18.0,
+    pitch_sigma: float = 10.0,
+    guard_front_m: float = 0.15,
+) -> torch.Tensor:
+    """Price the crouched, leaning-forward, hands-in-front posture.
+
+    Until now the table only charged for being *low* (``balance_margin``) and
+    for leaning (``upright``); nothing paid for it, so the equilibrium was a
+    fighter at 0.69 m and 16 deg of lean, which is what the logs show and what
+    the video shows being hit in the open trunk. Two facts make the naive
+    version of this term wrong, and both are why it has three factors rather
+    than one height kernel:
+
+    * A crouch is only cheap to *reach* if it is cheap to *hold*, and it is
+      not: with the square margin, 0.40 m costs 20 per round while the points
+      it saves are worth 1.6 each, so the cheapest response is to stand up.
+      That is a knob, not a reward problem -- ``--balance-exponent 4`` drops
+      the same pose to 2.2 per round and separates "crouching" from
+      "falling". This term is the income side of the same move.
+    * Lowering the pelvis while the hands stay where they are does not protect
+      the trunk, it uncovers it: the strike target is 4 cm above the pelvis,
+      so a body that sinks 0.19 m under a stationary guard has moved its
+      target 0.19 m *further* from its own gloves. That is exactly the
+      asymmetry being fixed here (their target sits inside their guard, ours
+      sits under it), so the guard factor is load-bearing, not decoration. It
+      is scaled rather than gated -- ``0.35 + 0.65 * guard`` -- because a hard
+      multiply would cut the height gradient to zero for every world that has
+      not yet found the guard, i.e. all of them at the start.
+
+    The "only if it does not fall" condition is the instantaneous fall line,
+    not a boolean the caller passes in: ``fallen`` is 0.3% of steps, so a gate
+    on it is 1.0 almost always and would teach nothing. What actually bites
+    near the floor is ``balance_margin``, continuously, and this term simply
+    pays nothing below the referee's own line.
+
+    Read it off ``pelvis_h``, ``pitch_deg``, ``pts_round`` and ``fallen``.
+    A pose reward that pays while points fall is a posture drill, not boxing.
+    """
+    agent = env.scene[asset_cfg.name]
+    # ``env._posture`` rather than a private copy of the same trigonometry:
+    # the log and the reward have to read the same pelvis height and the same
+    # signed pitch, or "pelvis_h fell to 0.51 while the term says it did not"
+    # becomes another round of arguing with the metrics.
+    posture = env._posture(asset_cfg.name)
+    floor = env.physics.floor_height
+    lowest = (
+        agent.data.body_pos_w[
+            :, [agent.body_names.index(n) for n in FALL_BODY_NAMES], 2
+        ]
+        - floor
+    ).min(dim=-1).values
+    standing = (lowest > FALL_HEIGHT_M).to(posture["pelvis_h"].dtype)
+    height = torch.exp(
+        -((posture["pelvis_h"] - low_m) / low_sigma).square()
+    )
+    lean = torch.exp(
+        -((posture["pitch_deg"] - pitch_deg) / pitch_sigma).square()
+    )
+    torso = agent.data.body_pos_w[:, agent.body_names.index(STRIKE_TARGET), :2]
+    hands = agent.data.body_pos_w[
+        :, [agent.body_names.index(n) for n in HANDS], :2
+    ]
+    cos, sin = posture["heading"].cos(), posture["heading"].sin()
+    # Forward distance of each glove ahead of the fighter's own torso centre.
+    # Both hands, minimum: one hand in front is a stance, two is a guard.
+    forward = (
+        (hands[..., 0] - torso[:, None, 0]) * cos[:, None]
+        + (hands[..., 1] - torso[:, None, 1]) * sin[:, None]
+    )
+    guard = (forward / guard_front_m).clamp(0.0, 1.0).amin(dim=-1)
+    return standing * height * lean * (0.35 + 0.65 * guard)
+
+
 def lean_back_penalty(
     env,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),

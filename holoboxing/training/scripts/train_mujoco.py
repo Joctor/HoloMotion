@@ -468,6 +468,9 @@ def train(args, config, *, time_budget=None):
                 args.resume,
                 allow_code_change=args.allow_resume_code_change,
                 reset_pool=bool(getattr(args, "pool_reset", False)),
+                allow_mode_change=bool(
+                    getattr(args, "allow_mode_change", False)
+                ),
             )
             write_json(args.output / "resume.json", runner.resume_source)
             if getattr(args, "reset_lr", None) is not None:

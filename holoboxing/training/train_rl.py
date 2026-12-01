@@ -273,6 +273,22 @@ def main(argv=None):
     )
     parser.add_argument("--allow-resume-code-change", action="store_true")
     parser.add_argument(
+        "--allow-mode-change",
+        action="store_true",
+        help=(
+            "on resume, permit self-play -> standing (the reverse of the "
+            "curriculum handover). Needed to drill an already-trained "
+            "self-play fighter against a fixed sandbag, including a crouching "
+            "one via --opponent-crouch-mode clamp. Closed by default because "
+            "it drops the opponent pool: the sandbag carries no window, so "
+            "the archived pool state is neither validated nor restored, and a "
+            "later return to self-play re-seeds the pool from whatever "
+            "weights the drill ended at. Optimiser, critic, AMP replay and "
+            "the weights are all kept -- only the opponent curriculum is "
+            "discarded, and that has to be said out loud on the command line."
+        ),
+    )
+    parser.add_argument(
         "--pool-reset",
         action="store_true",
         help=(
@@ -704,6 +720,17 @@ def main(argv=None):
         parser.error("--pool-reset only applies to --resume")
     if args.pool_reset and args.opponent_frozen:
         parser.error("--pool-reset contradicts --opponent-frozen")
+    if args.allow_mode_change and not args.resume:
+        parser.error("--allow-mode-change only applies to --resume")
+    if args.allow_mode_change and args.training_mode != "standing":
+        # It opens exactly one direction. Accepting it in the other modes
+        # would mean accepting it where the pool is still the opponent, which
+        # is the case the gate exists to refuse.
+        parser.error(
+            "--allow-mode-change is only meaningful with "
+            "--training-mode standing: it opens self-play -> standing, the "
+            "direction that drops the opponent pool"
+        )
     if not 1 <= args.critic_warmup_lr <= 1000:
         parser.error("--critic-warmup-lr must lie in [1, 1000]")
     if not 0 < args.shape_scale <= 1:

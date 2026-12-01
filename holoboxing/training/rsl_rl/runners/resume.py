@@ -274,7 +274,7 @@ def without_schedule(protocol):
     return {k: v for k, v in protocol.items() if k not in SCHEDULE_KEYS}
 
 
-def protocol_compatible(saved, new):
+def protocol_compatible(saved, new, *, allow_mode_change=False):
     """Whether a checkpoint may continue under a different training protocol.
 
     Two transitions are intended. The world-anchored warm-up (``standing``)
@@ -293,9 +293,19 @@ def protocol_compatible(saved, new):
     archived one is never validated against the new one, and the schedule
     difference cannot pass silently.
 
-    Everything else stays rejected: self-play back to standing would drop the
-    pool, and a capacity or interval change inside one source would change the
-    opponent schedule mid-run.
+    The third is the reverse direction -- self-play back to ``standing`` --
+    and it is *closed by default* because it drops the opponent pool: the
+    sandbag has no window, so the archived pool state is neither validated nor
+    restored, and returning to self-play later re-seeds from whatever weights
+    the warm-up ended at. That is fine when the drop is the experiment (a
+    posture drill against a crouching sandbag on an already-trained fighter)
+    and a silent loss of curriculum when it is an accident, so it needs
+    ``allow_mode_change`` on the command line. ``paired`` is deliberately not
+    covered: two learners means ``optimizer_steps`` carries two entries and
+    ``validate_learning_state`` refuses the mismatched step count on the next
+    line anyway, so opening it here would only move the error. Everything else
+    stays rejected -- a capacity or interval change inside one source would
+    change the opponent schedule mid-run.
     """
     if saved == new:
         return True
@@ -307,13 +317,21 @@ def protocol_compatible(saved, new):
         and new.get("mode") == "selfplay"
     ):
         return True
+    if (
+        allow_mode_change
+        and saved.get("mode") == "selfplay"
+        and new.get("mode") == "standing"
+    ):
+        return True
     return (
         saved.get("mode") == new.get("mode") == "selfplay"
         and opponent_source(saved) != opponent_source(new)
     )
 
 
-def validate_learning_state(runner, state, *, reset_pool=False):
+def validate_learning_state(
+    runner, state, *, reset_pool=False, allow_mode_change=False
+):
     cfg = runner.config
     iteration = state["iteration"]
     if type(iteration) is not int or iteration < 0:
@@ -359,7 +377,9 @@ def validate_learning_state(runner, state, *, reset_pool=False):
         if reset_pool
         else (protocol, runner.training_protocol)
     )
-    if not protocol_compatible(*compatibility):
+    if not protocol_compatible(
+        *compatibility, allow_mode_change=allow_mode_change
+    ):
         raise ValueError("Resume training mode or opponent schedule differs")
     # A source switch (rotating pool <-> frozen set) rebuilds the pool from the
     # frozen checkpoint paths, so the archived pool describes a different
@@ -519,7 +539,12 @@ def configuration_difference(saved, current, ignore=()):
 
 
 def resume(
-    runner, path, checkpoint_format, allow_code_change=False, reset_pool=False
+    runner,
+    path,
+    checkpoint_format,
+    allow_code_change=False,
+    reset_pool=False,
+    allow_mode_change=False,
 ):
     if (
         runner.iteration
@@ -591,7 +616,9 @@ def resume(
     changes = check_identity(
         state["identity"], runner.identity, allow_code_change
     )
-    validate_learning_state(runner, state, reset_pool=reset_pool)
+    validate_learning_state(
+        runner, state, reset_pool=reset_pool, allow_mode_change=allow_mode_change
+    )
     runner.policy.load_state_dict(state["policy"], strict=True)
     runner.normalizers.load_state_dict(state["normalizers"], strict=True)
     runner.amp.discriminator.load_state_dict(

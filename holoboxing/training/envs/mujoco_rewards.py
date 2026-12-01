@@ -240,9 +240,22 @@ def terms(
         # ones. 8 restores roughly 5/round, still inside the 4-8 design range
         # and far from the 15.9/round that 25 was paying when it bought
         # contact volume.
+        # (The "roughly 5/round" above was an estimate at the old touch rate;
+        # run 60 measured 34/round at contact_frac 0.20, because arrival speed
+        # and duty both rose after the crouch clamp landed.)
+        # 8 -> 2.8, together with the band 1.0/2.5 -> 0.25/0.90. Run 60 paid
+        # this term 34/round against ``press``'s 4.5, i.e. 7.5x the term it is
+        # supposed to feed, and it paid it for *poking*: the old floor of
+        # 1.0 m/s is above blue 755's whole cadence (0.77 m/s mean, 529:3), so
+        # the recorded winner would have earned zero from it while our 1.5 m/s
+        # jabs earned 0.35 of the cap. The band now saturates where the winner
+        # fights and the weight is divided by the same factor the band
+        # multiplies the level by, so the money at today's behaviour is
+        # unchanged and only the ranking moves. Check ``reward/landing_speed``
+        # stays ~0.011/step; if it moves, the renormalisation is wrong.
         (
             "landing_speed",
-            8.0,
+            2.8,
             rewards.landing_speed_reward,
             dict(asset_cfg=own),
         ),

@@ -79,6 +79,13 @@ def announce_build():
     # that is exactly the failure the marker exists to catch.
     if "free_back_deg" in text:
         marker += "+asym-band"
+    # ``landing_speed`` saturated at 2.5 m/s until run 60 showed that blue 755
+    # arrives at 0.77 and would have been paid zero, while a 1.5 m/s poke was
+    # paid 0.35 -- the term priced the losing style. 0.90 is the new
+    # saturation point, and a stale import silently restores the old one while
+    # every other column still looks healthy.
+    if "fast: float = 0.90" in text:
+        marker += "+land0.9"
     print(f"[build] posture/press terms: {marker}")
     # The weights live in the table, not in the functions, so a stale table is
     # the failure this print is for: the reward would compute the new shape at

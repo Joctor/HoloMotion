@@ -1194,8 +1194,8 @@ def landing_speed_reward(
     env,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
     contact_ns: float = 0.5,
-    slow: float = 1.0,
-    fast: float = 2.5,
+    slow: float = 0.25,
+    fast: float = 0.90,
     power: float = 1.0,
     memory_steps: int = 3,
     decay: float = 0.7,
@@ -1224,10 +1224,27 @@ def landing_speed_reward(
       but it is an *event* reward for the motion, blind to what happened.
 
     This one is gated on real contact and then reads the speed of the touching
-    hand, so the two failure modes pay zero: a press has speed ~0, and a
-    windmill has no contact. Only a fist that arrives while it is arriving
-    scores. ``punch_speed_by_hand`` also subtracts the torso velocity, so
-    leaning (which drags both arms) cannot fake arrival speed.
+    hand, so the two failure modes pay zero: a glove *parked* on the torso has
+    speed ~0, and a windmill has no contact. Only a fist that arrives while it
+    is arriving scores. ``punch_speed_by_hand`` also subtracts the torso
+    velocity, so leaning (which drags both arms) cannot fake arrival speed.
+
+    **Retargeted to the measured winner, which the old band paid nothing.**
+    Blue 755 (529:3) arrived at **0.77 m/s** mean and 1.2-2.1 m/s peak,
+    re-stroking every 216/227 ms; red's three scoring punches arrived at
+    3.54 m/s. Against (slow 1.0, fast 2.5) the winner's entire cadence earned
+    **exactly zero**, while a 1.5 m/s poke earned 0.35 of the cap. That is the
+    same defect the two replays exposed in ``range``: the table was pricing the
+    losing style and starving the winning one. It is also false to the
+    referee, which counts *force over 20 ms*, not arrival speed -- the winner's
+    5 N*s per stroke come from the trunk's mass behind the glove however slowly
+    the glove travelled, and ``press`` already prices exactly that. So the band
+    now saturates at 0.90 m/s, where the measured winning stroke is near full
+    credit, and the weight is divided by the factor the band multiplies the
+    level by (8 -> 2.8): today's behaviour keeps its money, only the ranking
+    changes. The invariant to check is that ``reward/landing_speed`` stays near
+    0.011/step while ``contact_frac`` and ``reward/press`` rise -- if the
+    income moves instead, the renormalisation is wrong, not the band.
 
     **The speed is read from before the collision, not during it.** A contact
     lasts ~3 physics substeps (15 ms), i.e. less than one 20 ms control step,
@@ -1258,12 +1275,14 @@ def landing_speed_reward(
     linear at least pays every +0.1 m/s the same. ``power`` stays a parameter
     so the shape can be restored once arrival speeds cluster above 2 m/s.
 
-    ``fast`` stays at 2.5 m/s -- the reference ``punch_cycle`` uses -- but note
-    that 2.5 m/s is *not* enough to clear the gate on its own: 2.5 m/s x 1.7 kg
-    x 100% transfer = 4.25 N*s, short of 5. So this term can only teach the
-    arm to arrive fast; crossing the gate additionally needs the torso's mass
-    behind the fist, which is the jab-alignment problem the desktop branch
-    already failed to buy.
+    ``fast`` used to be 2.5 m/s, the reference ``punch_cycle`` uses, on the
+    argument that 2.5 is *not* enough to clear the gate on its own (2.5 m/s x
+    1.7 kg x 100% transfer = 4.25 N*s, short of 5) so the arm still has to be
+    taught to arrive fast. The premise survives -- speed alone never clears the
+    gate -- but the number does not: it put the whole winning distribution
+    below the floor. 0.90 is the saturation point, not a claim that 0.90
+    arrives hard enough; crossing the gate still needs the trunk's mass behind
+    the fist, which is the press problem, and ``press`` pays for it.
 
     Calibration, and it was wrong the first time. The 0.67/round of the first
     50 updates was back-solved to a 1.46 m/s arrival and the weight was set so
@@ -1277,6 +1296,16 @@ def landing_speed_reward(
     ``corr(income, impact_ns) > 0``: if the term pays more while delivered
     impulse falls, it is paying for touching. The gate pays ~20/round for the
     same punches, so 4-8/round is the whole budget this term may occupy.
+
+    Run 60 (standing sandbag, clamp 0.656) broke that budget and made the
+    defect visible: at weight 8 the term paid **34/round against press's 4.5**
+    -- 7.5x the term it competes with -- while the fighter poked at
+    ``contact_frac`` 0.20 and never held. An absolute budget in round-currency
+    cannot survive the duty cycle changing 4x, so the budget is now stated as a
+    *share*: this term may not be worth more than the press it is supposed to
+    feed. At today's behaviour 30/304 points (10%), at 755's cadence 118/2010
+    (6%) -- the share falls exactly when the fighter starts winning, which is
+    the test to keep.
     """
     touching = env.scorer.impulse_of(_role(asset_cfg.name)) > contact_ns
     speed = punch_speed_by_hand(env, asset_cfg.name).clamp(min=0.0)

@@ -541,9 +541,23 @@ def terms(
         # round, against the ~26/round the old upright band charged for the
         # same lean. The pose has to be net positive or the cheapest answer is
         # still to stand up, which is what 0.69 m / 16 deg was.
+        #
+        # 0.8 -> 4.0 on the run-62 evidence. The parameterised band *worked*
+        # -- 0.8 paid 4.5/round at the reached pose (0.692 m / 14.5 deg) and
+        # 142/round at the winner's (0.657 / 53.6), so it is not the shape
+        # that is wrong, it is that 4.5 buys nothing against a 370/round
+        # contact term: over 45 updates pitch moved 13.0 -> 14.5 deg and
+        # ``self_crouch_clamped`` went 0.733 -> 0.708, i.e. the cap is still
+        # dragging 71% of the frames down and the policy is not asking for the
+        # squat on its own. Raising the same shape x5 keeps every local
+        # gradient and only changes which of the two poses is worth more:
+        # 22.5/round where it stands now, 142 where the winner stands, against
+        # 370 from touching. It is deliberately still below the contact term,
+        # because the contact term is the game and this one is the stance that
+        # makes the contact survivable.
         (
             "low_forward_guard",
-            0.8,
+            4.0,
             rewards.low_forward_guard_reward,
             dict(
                 asset_cfg=own,

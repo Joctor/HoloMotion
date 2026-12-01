@@ -86,6 +86,13 @@ def announce_build():
     # every other column still looks healthy.
     if "fast: float = 0.90" in text:
         marker += "+land0.9"
+    if "            \"low_forward_guard\",\n            4.0," in open(
+        mujoco_rewards.__file__, encoding="utf-8"
+    ).read():
+        # The weight, not the shape: run 62 showed the shape had the gradient
+        # and 0.8 simply did not have the reach (4.5/round against a 370/round
+        # contact term), so the number that changed is in the table.
+        marker += "+lf4"
     print(f"[build] posture/press terms: {marker}")
     # The weights live in the table, not in the functions, so a stale table is
     # the failure this print is for: the reward would compute the new shape at

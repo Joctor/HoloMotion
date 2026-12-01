@@ -70,7 +70,7 @@ def terms(
     agent,
     iteration=0,
     *,
-    balance_exponent=2.0,
+    balance_exponent=4.0,
     shape_scale=1.0,
     match_bonus=0.0,
     match_scale=8.0,
@@ -434,11 +434,20 @@ def terms(
         # 21 per round, about a third of a scoring rate, so it can move a
         # stance without outbidding the points.
         #
-        # Read it against ``balance_margin``: the height factor peaks at 0.51
+        # Read it against ``balance_margin``: the height ramp saturates at 0.51
         # and the margin is free above 0.45, so the two are compatible at the
-        # peak and the margin wins below it. If a run instead settles at 0.55
-        # with points flat, the pose is being bought and not used -- the guard
-        # factor is the half that makes it cost something.
+        # floor of the ramp and the margin wins below it. If a run instead
+        # settles at 0.55 with points flat, the pose is being bought and not
+        # used -- the guard factor is the half that makes it cost something.
+        #
+        # Two shapes were measured before this one. A Gaussian on the target
+        # (sigma 0.05 at 0.51) logged 0.000 in every row of run 58 while the
+        # policy stood at 0.713 m: 4 sigma out is 7e-8 reward, i.e. no gradient
+        # and no movement in 52 updates. A ramp from ``stand_m`` down to
+        # ``low_m`` pays from wherever the policy already is and saturates at
+        # the target. ``push_off_rad`` is the no-fall gate: on the boxing URDF
+        # the ankle has 0.11 rad spare at 0.556 m and 0.017 at 0.506, so a
+        # squat paid in full at 0.51 is a squat that cannot stand back up.
         (
             "low_forward_guard",
             0.35,
@@ -446,10 +455,10 @@ def terms(
             dict(
                 asset_cfg=own,
                 low_m=0.51,
-                low_sigma=0.05,
+                stand_m=0.76,
                 pitch_deg=18.0,
-                pitch_sigma=10.0,
                 guard_front_m=0.15,
+                push_off_rad=0.05,
             ),
         ),
         (

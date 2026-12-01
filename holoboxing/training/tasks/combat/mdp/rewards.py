@@ -17,6 +17,11 @@ from holoboxing.training.tasks.combat.mdp.geometry import (
 
 HANDS = ("left_wrist_yaw_link", "right_wrist_yaw_link")
 STRIKE_TARGET = "torso_link"
+# The joint that decides whether a squat can be pushed out of. The knee still
+# has 1.2 rad of flexion at the deepest flat-foot pose and the ankle has
+# 0.017, so on this body the ankle is the binding constraint and it is the one
+# the recovery gate is read off.
+ANKLE_PITCH = ("left_ankle_pitch_joint", "right_ankle_pitch_joint")
 
 
 def quat_apply_inverse(q, v):
@@ -1519,10 +1524,10 @@ def low_forward_guard_reward(
     env,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
     low_m: float = 0.51,
-    low_sigma: float = 0.05,
+    stand_m: float = 0.76,
     pitch_deg: float = 18.0,
-    pitch_sigma: float = 10.0,
     guard_front_m: float = 0.15,
+    push_off_rad: float = 0.05,
 ) -> torch.Tensor:
     """Price the crouched, leaning-forward, hands-in-front posture.
 
@@ -1549,11 +1554,27 @@ def low_forward_guard_reward(
       multiply would cut the height gradient to zero for every world that has
       not yet found the guard, i.e. all of them at the start.
 
-    The "only if it does not fall" condition is the instantaneous fall line,
-    not a boolean the caller passes in: ``fallen`` is 0.3% of steps, so a gate
-    on it is 1.0 almost always and would teach nothing. What actually bites
-    near the floor is ``balance_margin``, continuously, and this term simply
-    pays nothing below the referee's own line.
+    The "only if it does not fall" condition is a *same-step* quantity, and it
+    is not the floor line. ``fallen`` is 0.3% of steps, and a round-end
+    settlement of this income was tried and changed nothing: both arrive after
+    the two seconds that decided the outcome. What is available on the step is
+    whether the squat can still be pushed out of. On this body that is a joint
+    angle, measured offline on the boxing URDF:
+
+        pelvis 0.706 m   ankle_pitch -0.364   (neutral stance, 0.51 rad spare)
+        pelvis 0.556 m   ankle_pitch -0.761   (0.11 rad left)
+        pelvis 0.506 m   ankle_pitch -0.856   (0.017 rad left, i.e. 1 deg)
+        pelvis 0.496 m   ankle_pitch -0.873   (at the limit, flat foot)
+
+    The knee is not the constraint -- it still has 1.2 rad of flexion at the
+    deepest pose -- so what "cannot get up" means here is the ankle, and the
+    opponent this term is copying sits at 0.513 m with one degree of push-off,
+    which is exactly why it cannot recover from anything. Paying full price at
+    0.51 m pays for a pose that has already spent its recovery budget, so the
+    gate multiplies by the share of ankle range still in hand. At 0.51 m that
+    is about a third of the money, at 0.53 m all of it: the term still points
+    down, it just stops paying for the last two centimetres, which are the ones
+    that cannot be come back from.
 
     Read it off ``pelvis_h``, ``pitch_deg``, ``pts_round`` and ``fallen``.
     A pose reward that pays while points fall is a posture drill, not boxing.
@@ -1571,13 +1592,22 @@ def low_forward_guard_reward(
         ]
         - floor
     ).min(dim=-1).values
-    standing = (lowest > FALL_HEIGHT_M).to(posture["pelvis_h"].dtype)
-    height = torch.exp(
-        -((posture["pelvis_h"] - low_m) / low_sigma).square()
-    )
-    lean = torch.exp(
-        -((posture["pitch_deg"] - pitch_deg) / pitch_sigma).square()
-    )
+    above_floor = (lowest > FALL_HEIGHT_M).to(posture["pelvis_h"].dtype)
+    # A ramp from the tallest stance the policy is seen in down to the target,
+    # not a kernel centred on the target. The kernel version was measured: at
+    # sigma 0.05 centred on 0.51, a body standing at 0.713 m sits 4 sigma out,
+    # exp(-16.5) = 7e-8, and a term worth 1e-7 has no gradient either. Run 58
+    # is the proof -- 52 updates, ``reward/low_forward_guard`` logged 0.000 in
+    # every single row, pelvis 0.713 -> 0.714. The ramp is zero-gradient only
+    # above the top of the measured range (0.773 at episode start, 0.713 once
+    # settled), pays in proportion to how far down the body has come, and
+    # saturates at ``low_m`` so it can never overpay for going deeper. Same
+    # shape for the lean: the old term wanted 18 deg with sigma 10, which at
+    # 7.7 deg of actual pitch is 0.35 of the way to nothing.
+    drop = (
+        (stand_m - posture["pelvis_h"]) / max(stand_m - low_m, 1e-6)
+    ).clamp(0.0, 1.0)
+    lean = (posture["pitch_deg"] / pitch_deg).clamp(0.0, 1.0)
     torso = agent.data.body_pos_w[:, agent.body_names.index(STRIKE_TARGET), :2]
     hands = agent.data.body_pos_w[
         :, [agent.body_names.index(n) for n in HANDS], :2
@@ -1590,7 +1620,18 @@ def low_forward_guard_reward(
         + (hands[..., 1] - torso[:, None, 1]) * sin[:, None]
     )
     guard = (forward / guard_front_m).clamp(0.0, 1.0).amin(dim=-1)
-    return standing * height * lean * (0.35 + 0.65 * guard)
+    # Recovery budget, read off the ankle rather than off the fall. ``q`` runs
+    # toward its lower limit exactly as the pelvis goes down, so the remaining
+    # range is the push-off left to stand up with, and it reaches zero on the
+    # same geometry that turns a squat into a chair. The minimum of the two
+    # ankles is the honest one: one foot with nothing left is enough to lose
+    # the round, and it is what a deep asymmetric stance produces.
+    ankles = [agent.joint_names.index(name) for name in ANKLE_PITCH]
+    spare = agent.data.joint_pos[:, ankles] - (
+        agent.data.soft_joint_pos_limits[:, ankles, 0]
+    )
+    push_off = (spare / push_off_rad).clamp(0.0, 1.0).amin(dim=-1)
+    return above_floor * drop * lean * (0.35 + 0.65 * guard) * push_off
 
 
 def lean_back_penalty(

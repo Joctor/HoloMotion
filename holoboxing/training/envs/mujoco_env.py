@@ -205,7 +205,7 @@ class MujocoSandbagEnv:
         push_scale=1.0,
         push_ramp=0,
         push_floor=0.5,
-        balance_exponent=2.0,
+        balance_exponent=4.0,
         shaping_scale=1.0,
         match_bonus=0.0,
         match_scale=8.0,

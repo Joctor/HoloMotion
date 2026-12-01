@@ -164,15 +164,17 @@ def main(argv=None):
     parser.add_argument(
         "--balance-exponent",
         type=float,
-        default=2.0,
+        default=4.0,
         help=(
             "shape of the fall-margin band in balance_margin_reward, not its "
-            "price (default 2.0 = the historical square). Weights are -3.0 "
+            "price (default 4.0 = a quartic). Weights are -3.0 "
             "over a 0.45 -> 0.30 m span, i.e. -180 per round at the fall "
             "line: a square charges 20 per round for sitting 5 cm lower "
-            "(0.40 m) and 135 at 0.32 m, a quartic charges 2.2 and 102. Use "
-            "4.0 to let the fighter crouch without letting it fall: the top "
-            "of the band empties and the bottom keeps 76% of its price."
+            "(0.40 m) and 135 at 0.32 m, a quartic charges 2.2 and 102. The "
+            "quartic is the default because the square billed a normal "
+            "crouch as a fall: 0.55 m costs 0.3 under the quartic and 3.3 "
+            "under the square, while the bottom of the band keeps 76% of "
+            "its price. Pass 2.0 to restore the historical square."
         ),
     )
     parser.add_argument(

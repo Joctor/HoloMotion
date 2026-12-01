@@ -149,7 +149,7 @@ def train(args, config, *, time_budget=None):
         push_scale=float(getattr(args, "push_scale", 1.0)),
         push_ramp=int(getattr(args, "push_ramp", 0) or 0),
         push_floor=float(getattr(args, "push_floor", 0.5)),
-        balance_exponent=float(getattr(args, "balance_exponent", 2.0) or 2.0),
+        balance_exponent=float(getattr(args, "balance_exponent", 4.0) or 4.0),
         shaping_scale=float(getattr(args, "shape_scale", 1.0)),
         match_bonus=float(getattr(args, "match_bonus", 0.0)),
     )
@@ -300,7 +300,7 @@ def train(args, config, *, time_budget=None):
                 # curriculum actually bought. ``push_ramp`` stays at its 0
                 # default here on purpose.
                 balance_exponent=float(
-                    getattr(args, "balance_exponent", 2.0) or 2.0
+                    getattr(args, "balance_exponent", 4.0) or 4.0
                 ),
                 # The eval readout ignores rewards, but ``terms`` is still
                 # built every step, so it has to accept the same arguments.
@@ -464,7 +464,7 @@ def train(args, config, *, time_budget=None):
                 getattr(args, "critic_warmup_lr", 20.0) or 20.0
             ),
             "balance_exponent": float(
-                getattr(args, "balance_exponent", 2.0) or 2.0
+                getattr(args, "balance_exponent", 4.0) or 4.0
             ),
             "event_payoff": {
                 name: round(weight * 0.02, 4)

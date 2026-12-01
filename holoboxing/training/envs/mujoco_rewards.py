@@ -270,9 +270,16 @@ def terms(
         # had halved at the same time; 18 puts a throw at the same price as
         # before without re-opening the 30's problem, which was paying for the
         # gesture whether or not it landed.
+        # 18 -> 6. This term pays for the out-and-back *shape* (leave at 0.45
+        # m/s, retract 30% as hard as you went out), and the replay says the
+        # shape is not what scores: the winning opponent throws at 0.57-0.77
+        # m/s into a contact it keeps for 52 s, and our fighter completes the
+        # shape but has 0.6 s of contact all round. Six keeps the arm moving
+        # and stops the table from paying twice for a rhythm that competes with
+        # ``press``.
         (
             "punch_cycle",
-            18.0,
+            6.0,
             rewards.complete_punch_reward,
             dict(
                 asset_cfg=own,
@@ -301,9 +308,51 @@ def terms(
                 speed_floor=0.20,
             ),
         ),
+        # The referee's economics with the one variable the table was blind to.
+        # One point per 5 N*s per hand per 20 ms, then a 200 ms per-hand block:
+        # 250 N held is a point every 200 ms, so the score is a clock and the
+        # clock is contact time. Both recorded matches say it to two decimals:
+        # 105.1 s -> 529 points, 37.9 s -> 192, ratios 2.75 and 2.77.
+        #
+        # ``impulse_progress`` above already reads per step, so duration itself
+        # was never unpaid. What was unpaid is *height*: our contacts were all
+        # on the head (0.984-1.006 m, three of them, 0.6 s of contact all
+        # round) while the trunk plate sat at 0.792 m, and a 0.10 m sphere pays
+        # for one or two steps where a 0.17 x 0.12 m plate pays for 260. The 20
+        # cm is the reason the duration never happens, so it is what has to be
+        # in the reward. Weight 3.0 is below ``impulse_progress``'s 5.0 on
+        # purpose: this is that money re-weighted by level, and a weighted copy
+        # must not be able to outbid the thing it is weighting.
+        #
+        # Sizing: 3.0 x 0.02 x 2 hands = 0.12/step at full level and load
+        # (1.2 per 0.2 s window, 32% of a point; 360 per round against ~2000
+        # for 529 points). Today, at 12% contact and 0.21 m of vertical error,
+        # it pays ~16/round -- small, but on a slope that rises 20x if the
+        # hands come down, which is the whole point of a ramp that starts where
+        # the policy already stands.
+        #
+        # Read it with ``press_level`` and ``fist_gap_m``: income 0 with
+        # ``fist_gap_m`` 0.20 means the ramp is working and the fighter will
+        # not come down; ``press_level`` 1 with income still 0 means the hands
+        # are level but not loaded, so the gap is distance, not height.
+        (
+            "press",
+            3.0,
+            rewards.press_reward,
+            dict(
+                asset_cfg=own,
+                level_full_m=0.06,
+                level_zero_m=0.30,
+                impulse_floor=1.0,
+            ),
+        ),
+        # Off. See ``retract_after_score_reward``: both winning opponents held
+        # contact for 52 s and 23 s per hand and fell zero times, so "hold and
+        # you fall" was a guess, and 25 was paying for the behaviour that lost
+        # 3:529. Kept registered at 0 so re-enabling is a one-line experiment.
         (
             "punch_retract",
-            25.0,
+            0.0,
             rewards.retract_after_score_reward,
             dict(asset_cfg=own, release_distance=0.28, max_steps=20),
         ),
@@ -382,15 +431,23 @@ def terms(
         # a small but permanent headwind against closing the last centimetres.
         # At 0.80 the attractor sits at the actual striking range, still pulls
         # in from 0.95, and no longer pushes away at 0.81.
+        #
+        # 0.80 -> 0.66, inner sigma 0.14 -> 0.24: 0.81 was *our* distance. The
+        # two winning opponents fight at 0.575 and 0.662, and a press at 0.88 m
+        # of chest gap is not physically possible with a 0.75 m arm. At the old
+        # shape the winner's own range (0.575) scored 0.26 of the plateau, i.e.
+        # the term preferred the loser's spacing. 0.66/0.24 sits on the mean of
+        # the two measured ranges and still charges crowding (0.60 m = 79%,
+        # 0.45 m = 34%).
         (
             "range",
             annealed(iteration, RANGE_HANDOVER, RANGE_WEIGHT),
             rewards.range_reward,
             dict(
                 asset_cfg=own,
-                target_distance=0.80,
+                target_distance=0.66,
                 outer_sigma=0.50,
-                inner_sigma=0.14,
+                inner_sigma=0.24,
             ),
         ),
         (
@@ -419,11 +476,21 @@ def terms(
                 exponent=balance_exponent,
             ),
         ),
+        # 20 -> 35 -> 58 forward / 20 back. Both winning opponents hold the
+        # trunk at 53.6 and 58.4 deg for the whole round and never fall, so the
+        # old band was charging 26/round for the stance that scores. 35 was
+        # still 23 deg short of it: at 53.6 this term billed 0.226, i.e. 27 per
+        # round, against the 28 that ``low_forward_guard`` pays for the same
+        # pose -- a -27/+28 bracket that says nothing. 60 clears the top of the
+        # measured winning range (58.4), so the forward slope starts where the
+        # winning stance ends. The backward side is a *different* event and is charged
+        # from 20 deg, because that is where the falls are: at the crossing
+        # ``fall_lead_com_fwd_m`` is -0.32 m, i.e. the body goes over backwards.
         (
             "upright",
             -2.0,
             rewards.upright_reward,
-            dict(asset_cfg=own, free_tilt_deg=20.0),
+            dict(asset_cfg=own, free_tilt_deg=60.0, free_back_deg=20.0),
         ),
         # The income side of the posture: until this existed, being low and
         # leaning forward was charged by the two terms above and paid by
@@ -448,24 +515,48 @@ def terms(
         # the target. ``push_off_rad`` is the no-fall gate: on the boxing URDF
         # the ankle has 0.11 rad spare at 0.556 m and 0.017 at 0.506, so a
         # squat paid in full at 0.51 is a squat that cannot stand back up.
+        # Retargeted to the measured winner: 0.51/18 deg -> 0.60/40 deg, and
+        # 0.35 -> 0.8. The old goal came from a scripted opponent that was set
+        # from a guess; a winning policy on this body fights at 0.657 m / 53.6
+        # deg (blue 755) and 0.525 m / 58.4 deg on tiptoe (blue 761), while we
+        # settled at 0.713 / 15 deg. 0.51 is the flat-foot floor with 1 deg of
+        # ankle left, so paying full price there was paying for a pose that
+        # cannot stand back up -- the push_off gate now cuts that to a third.
+        # 0.60 m keeps 0.24 rad of ankle, i.e. a squat with a way out.
+        #
+        # 0.35 -> 0.8: at 0.8 x 0.02 x 3000 the term is worth at most 48 per
+        # round, against the ~26/round the old upright band charged for the
+        # same lean. The pose has to be net positive or the cheapest answer is
+        # still to stand up, which is what 0.69 m / 16 deg was.
         (
             "low_forward_guard",
-            0.35,
+            0.8,
             rewards.low_forward_guard_reward,
             dict(
                 asset_cfg=own,
-                low_m=0.51,
-                stand_m=0.76,
-                pitch_deg=18.0,
+                low_m=0.60,
+                stand_m=0.74,
+                pitch_deg=40.0,
                 guard_front_m=0.15,
                 push_off_rad=0.05,
             ),
         ),
+        # The same asymmetry as ``upright``, on the other balance quantity: the
+        # dead zone is 0.30 m forward (a throw already produces 0.25, and the
+        # winning press commits further) and 0.16 m backward, because the
+        # measured fall crosses the line at -0.32 m -- 32 cm *behind* the
+        # ankles. A symmetric 0.22 charged the press and passed the fall.
         (
             "com_support",
             -1.5,
             rewards.com_support_reward,
-            dict(asset_cfg=own, free_offset=0.22, span=0.22, limit=1.0),
+            dict(
+                asset_cfg=own,
+                free_forward_m=0.30,
+                free_back_m=0.16,
+                span=0.22,
+                limit=1.0,
+            ),
         ),
         (
             "com_drop",

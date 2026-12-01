@@ -45,8 +45,55 @@ def eval_device_for(args):
 
 
 
+def announce_build():
+    """Print which copy of the reward code this process actually imported.
+
+    Written after two runs whose ``reward/low_forward_guard`` was read as
+    "the term does nothing" when the true cause was that the running process
+    had loaded a version of the file from before the term was rewritten. The
+    repository is opened from more than one place -- an IDE buffer, a WSL
+    mount, a desktop copy -- and a stale import is indistinguishable from a
+    dead gradient in every column of the metrics file. So the build says
+    what it is: path, size and mtime of the three files that define the
+    posture terms, and a marker that changes when the shape of the term
+    changes. If the printed path is not the file that was just edited, stop
+    before spending forty minutes on the run.
+    """
+    import os
+    import time
+
+    from holoboxing.training.envs import mujoco_env, mujoco_rewards
+    from holoboxing.training.tasks.combat.mdp import rewards
+
+    text = open(rewards.__file__, encoding="utf-8").read()
+    # The marker has to change whenever the *shape* of the posture/press terms
+    # changes, because that is the part a stale import silently reverts.
+    if "press_reward" in text:
+        marker = "ramp+push_off+press" if "push_off" in text else "press-kernel"
+    else:
+        marker = "ramp+push_off" if "push_off" in text else "kernel-only"
+    # The posture bands became direction-dependent (forward 60 / backward 20 for
+    # ``upright``, 0.30 / 0.16 for ``com_support``). That is a change of *shape*,
+    # not of weight, so it belongs in the marker: a process that imported the
+    # old symmetric bands computes a different number at the same price, and
+    # that is exactly the failure the marker exists to catch.
+    if "free_back_deg" in text:
+        marker += "+asym-band"
+    print(f"[build] posture/press terms: {marker}")
+    # The weights live in the table, not in the functions, so a stale table is
+    # the failure this print is for: the reward would compute the new shape at
+    # the old price and every column would look like "the term is dead".
+    for module in (rewards, mujoco_rewards, mujoco_env):
+        path = module.__file__
+        stamp = time.strftime(
+            "%m-%d %H:%M", time.localtime(os.path.getmtime(path))
+        )
+        print(f"[build]   {os.path.getsize(path):7d} B  {stamp}  {path}")
+
+
 def train(args, config, *, time_budget=None):
     seed_everything(config.seed)
+    announce_build()
     identity = prepare(args)
     assets = CompetitionAssets.load(args.assets)
     _, paths, _ = resolve_resources(args.assets, args.lower)

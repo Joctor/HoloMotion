@@ -1374,6 +1374,63 @@ def impulse_progress_reward(
     return per_hand.sum(dim=-1)
 
 
+def press_reward(
+    env,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    level_full_m: float = 0.06,
+    level_zero_m: float = 0.30,
+    impulse_floor: float = 1.0,
+    threshold: float = THRESHOLD_NS,
+) -> torch.Tensor:
+    """Pay for *holding* a level glove on the trunk, per hand.
+
+    This is the term the two replays asked for, and its shape comes from their
+    arithmetic rather than from taste. The referee pays one point per 5 N*s of
+    normal impulse per hand per 20 ms window, then blocks that hand for 200 ms.
+    250 N of sustained pressure is therefore 5 N*s, i.e. a point every 200 ms,
+    and the score is a clock:
+
+        blue 755: 105.1 s of contact  ->  529 points
+        blue 761:  37.9 s of contact  ->  192 points
+
+    529/192 = 2.75 and 105.1/37.9 = 2.77. Points *are* contact-seconds times
+    five. Our fighter's 884 N single punch (red, 0.76-1.69 s) is one point --
+    the surplus impulse is consumed -- so the hardest hand in the match was
+    worth 0.2 s of leaning on the other side of the ledger.
+
+    Nothing in the table was a function of *where* the glove was. Note that
+    ``impulse_progress`` is not the gap: it is read per control step, so it
+    already prices duration, and it paid handsomely for the three head contacts
+    of the recorded match. What it cannot see is that a head is a 0.10 m sphere
+    and a trunk is a 0.17 x 0.12 m plate -- a glove that arrives 0.21 m high
+    touches for one or two steps and leaves, and every one of those steps was
+    paid in full. Duration is the *consequence* of height here, so height is
+    the variable that has to be multiplied in, and ``press`` is deliberately
+    priced at 3.0 against ``impulse_progress``'s 5.0: it is that same money
+    weighted by level, so it can sharpen the gradient but can never outbid it.
+
+    Two multipliers, both ramps over the range the policy actually occupies:
+
+    * ``level``: 1 inside 6 cm of the trunk's height, 0 at 30 cm. Measured on
+      our own fighter at 0.21 m of error, so it pays 0.35 of the money today
+      and keeps a real gradient. A kernel would pay 7e-8 and teach nothing --
+      that is what run 58 was.
+    * ``load``: 0 below 1 N*s (50 N), 1 at the referee's own 5 N*s. The floor
+      exists so a glove parked in the air between the two bodies earns nothing;
+      the ceiling so leaning harder than a point buys nothing.
+
+    Summed over hands rather than maxed, because the referee keeps a separate
+    200 ms cooldown per hand: the second glove is a whole second scoring
+    channel, and blue 755 used it (269 left / 260 right against 73 / 119 for
+    761, which is exactly the 2.75x points ratio).
+    """
+    level = press_level(env, asset_cfg.name, level_full_m, level_zero_m)
+    window = env.scorer.impulse_of(_role(asset_cfg.name))
+    span = max(threshold - impulse_floor, 1e-6)
+    load = ((window - impulse_floor) / span).clamp(0.0, 1.0)
+    return (level * load).sum(dim=-1)
+
+
 def retract_after_score_reward(
     env,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
@@ -1382,11 +1439,23 @@ def retract_after_score_reward(
 ) -> torch.Tensor:
     """Reward pulling a scoring hand back out of the torso after a point.
 
-    The referee blocks a hand for 200 ms after it scores and the impulse window
-    is only 20 ms wide, so a fist parked on the torso still pays -- but only at
-    the cooldown rate, and holding it there is only possible by leaning, which
-    is what makes fighters fall. Paying for the punch-and-recover rhythm gives
-    the policy a way to keep scoring without standing on its toes.
+    **Switched off (weight 0).** The premise below -- that holding a fist on
+    the torso pays only at the cooldown rate and is "only possible by leaning,
+    which is what makes fighters fall" -- is contradicted by both recorded
+    matches. Blue 755 held a glove on our trunk for 51.4 s with the right hand
+    and 53.4 s with the left, scoring 529 points, and fell zero times; blue 761
+    held 37.9 s in total and fell zero times. The holds are the *winning*
+    behaviour, not the risky one, and the fighter that retracted (red, 3
+    isolated head contacts in 1.7 s and then nothing for 58 s) lost 3:529.
+
+    The function is kept because it is the only reader of ``scorer.scored`` and
+    the next reader of that mask will want the same scaffolding; the weight is
+    zero rather than the code deleted so that turning it back on stays a
+    one-line experiment.
+
+    Original note: the referee blocks a hand for 200 ms after it scores and the
+    impulse window is only 20 ms wide, so a fist parked on the torso still pays
+    -- but only at the cooldown rate.
     """
     if not hasattr(env, "punch_state"):
         env.punch_state = {}
@@ -1462,7 +1531,8 @@ def balance_margin_reward(
 def upright_reward(
     env,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-    free_tilt_deg: float = 20.0,
+    free_tilt_deg: float = 60.0,
+    free_back_deg: float = 20.0,
 ) -> torch.Tensor:
     """Penalty on torso tilt away from world up, past a free stance band.
 
@@ -1477,21 +1547,76 @@ def upright_reward(
     The free band stops charging below 20 deg. A jab leans more than that and
     has to, while 60 deg still costs 0.44 per step (53 per round at weight
     -2.0), so the fall signal is untouched and only the standing tax is gone.
+
+    Widened to 35 deg after the replay. The opponent that wins both recorded
+    matches holds its trunk at 53.6-58.4 deg through the whole round and never
+    falls, so 20 deg was not a fall band, it was a tax on the winning stance:
+    at 54 deg this term billed (1-cos54) - (1-cos20) = 0.23, i.e. 26 per round
+    at weight -2.0 and 0.02 s per step, on every step, for the pose that scores
+    529 points. 35 deg leaves 19 deg of the old band, and the fall line is
+    still charged by the same slope above it (45 deg costs 7.6/round, 60 deg
+    costs 26).
+
+    **Then made asymmetric, because the two directions are not the same
+    failure.** 35 deg was still short of the pose it was widened for: at the
+    measured 53.6 deg this term bills 0.226, i.e. 27 per round, while
+    ``low_forward_guard`` pays 28 for the same pose at 0.657 m. The bracket is
+    -27/+28, which is not a decision, it is noise -- the table spends 55/round
+    to say nothing about the one posture the replays agree on. Two numbers
+    settle which side the band belongs on:
+
+    * the winners lean **forward** 53.6 deg (blue 755) and 58.4 deg (blue 761),
+      hold it for a whole round and fall zero times;
+    * every recorded fall goes **backward**: ``fall_lead_com_fwd_m`` reads
+      -0.32 m at the crossing against +0.04 m in normal stepping, i.e. at the
+      moment of no return the centre of mass is 32 cm *behind* the ankles, not
+      in front of them. A trunk that went over the front would be leaning into
+      its own punch, which is the direction the winner spends the round in
+      without falling.
+
+    So the band is 60 deg forward -- the top of the measured winning range is
+    58.4, so this admits it with 1.6 deg to spare -- and 20 deg backward, where
+    the falls actually are. The forward
+    slope now starts where the winning stance ends instead of 23 deg inside it,
+    and the backward side is charged four times harder than the old 35 deg
+    symmetric band at the -39 deg that precedes a fall:
+
+        pitch   old (35 free)   new (60 fwd / 20 back)
+        +53.6   +0.226          +0.000
+        +15.0    0.000           0.000
+        -39.0   +0.042          +0.163
+
+    Read it with ``ego/pitch_deg`` (signed, forward positive) and
+    ``ego/fallen_fraction``: a run whose pitch sits at 40-55 with falls flat is
+    the term doing its job, not the term being ignored.
     """
     agent = env.scene[asset_cfg.name]
     torso_idx = agent.body_names.index(STRIKE_TARGET)
     quat = agent.data.body_quat_w[:, torso_idx]
     up = torch.zeros_like(quat[:, :3])
     up[:, 2] = 1.0
+    # Magnitude from the quaternion, sign from ``_posture``: the quaternion
+    # gives the honest 3-D tilt (a sideways lean is not free either, and for a
+    # narrow base it is the fatal one), while the sign is what separates the
+    # winning direction from the falling one. Reading both from ``pitch_deg``
+    # would let roll through for free; reading both from the quaternion cannot
+    # tell +54 from -54.
     tilt = (1.0 - quat_apply(quat, up)[:, 2]).clamp_min(0.0)
-    free = 1.0 - math.cos(math.radians(free_tilt_deg))
+    pitch = env._posture(asset_cfg.name)["pitch_deg"]
+    free_deg = torch.where(
+        pitch >= 0.0,
+        torch.full_like(pitch, float(free_tilt_deg)),
+        torch.full_like(pitch, float(free_back_deg)),
+    )
+    free = 1.0 - torch.cos(torch.deg2rad(free_deg))
     return (tilt - free).clamp_min(0.0)
 
 
 def com_support_reward(
     env,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-    free_offset: float = 0.22,
+    free_forward_m: float = 0.30,
+    free_back_m: float = 0.16,
     span: float = 0.22,
     limit: float = 1.0,
 ) -> torch.Tensor:
@@ -1508,6 +1633,24 @@ def com_support_reward(
     ``balance_margin`` (body height dropping under 0.55 m) and ``upright``
     (torso tilt away from vertical). So this term only has to catch the
     over-committed lunge, hence the free zone.
+
+    The dead zone is now *directional*, for the same reason ``upright`` is: the
+    offset it measures has a sign in the body frame, and the two signs are
+    different events. Pushing on an opponent is a forward commitment the
+    opponent pushes back against -- the recorded winner spends the round with
+    its trunk 53.6 deg forward and its gloves on a chest 0.576 m away, which
+    puts its CoM ahead of its ankles by roughly the length of a shin. That is
+    not a fall in progress; a fall in progress is the opposite sign, and the
+    replays label it: ``fall_lead_com_fwd_m`` = -0.32 m at the crossing against
+    +0.04 m in normal stepping. A symmetric 0.22 m dead zone therefore charged
+    the press at the exact instant it was least dangerous and let the 0.32 m
+    backward offset through at the instant it was fatal.
+
+    So 0.30 m forward (above the 0.25 m a throw already produces, so the press
+    is free) and 0.16 m backward (the crossing now reads 0.73 of the cap,
+    against 0.21 with the old band). ``span`` unchanged, so the slope on the
+    fall side is steeper for free: 0.06 m past the band costs 0.07 here
+    against 0.00 before.
     """
     agent = env.scene[asset_cfg.name]
     feet = [
@@ -1516,16 +1659,27 @@ def com_support_reward(
     ]
     com = agent.data.root_com_w[..., :2]
     support = agent.data.body_pos_w[:, feet, :2].mean(dim=1)
-    excess = ((com - support).norm(dim=-1) - free_offset).clamp_min(0.0)
+    offset = com - support
+    # Sign in the body frame: the arena is symmetric and the fighters circle,
+    # so a world axis points backwards half the time (same reason
+    # ``_posture`` measures pitch against the heading instead of world +x).
+    heading = env._posture(asset_cfg.name)["heading"]
+    along = offset[..., 0] * heading.cos() + offset[..., 1] * heading.sin()
+    free = torch.where(
+        along >= 0.0,
+        torch.full_like(along, float(free_forward_m)),
+        torch.full_like(along, float(free_back_m)),
+    )
+    excess = (offset.norm(dim=-1) - free).clamp_min(0.0)
     return (excess / span).square().clamp(max=limit)
 
 
 def low_forward_guard_reward(
     env,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-    low_m: float = 0.51,
-    stand_m: float = 0.76,
-    pitch_deg: float = 18.0,
+    low_m: float = 0.60,
+    stand_m: float = 0.74,
+    pitch_deg: float = 40.0,
     guard_front_m: float = 0.15,
     push_off_rad: float = 0.05,
 ) -> torch.Tensor:
@@ -1578,6 +1732,31 @@ def low_forward_guard_reward(
 
     Read it off ``pelvis_h``, ``pitch_deg``, ``pts_round`` and ``fallen``.
     A pose reward that pays while points fall is a posture drill, not boxing.
+
+    **Retargeted to 0.60 m and 40 deg** after the two recorded matches, because
+    the goal was set from a scripted opponent that was itself set from a guess.
+    What a *winning* policy does with this body, measured:
+
+        blue 755    pelvis 0.657 [0.598, 0.801]   trunk 53.6 deg   waist 27.8
+        blue 761    pelvis 0.525 [0.475, 0.801]   trunk 58.4 deg   waist 27.4
+        red (us)    pelvis 0.706 -> 0.671         trunk  15 -> 26   waist 20 -> 26
+
+    Two things follow. The lean is not 18 deg, it is 40-58 deg, and the free
+    band of ``upright`` was the thing making 18 the equilibrium. And the height
+    is not 0.51 m: 0.51 is the flat-foot floor with one degree of ankle left,
+    which is why paying full price there was wrong to begin with. 0.60 m is
+    where the ankle still has 0.24 rad (see the FK table above, interpolated
+    between 0.556 and 0.706) and where blue 755 actually fights. Aiming at
+    0.525 was considered and rejected: blue 761 reaches it with the heels up
+    (flat-foot FK says its hip/knee/ankle put the pelvis at 0.376 m; the
+    remaining 15 cm is foot pitch, joint sum -0.2 to -0.6 rad), so copying that
+    exact number means copying a toe stance, and the toe stance is a separate
+    decision with a smaller support polygon.
+
+    ``stand_m`` 0.74 rather than 0.76: the ramp has to start above the state
+    the policy is in or it has no gradient there, and the settled stance is
+    0.713 m, not 0.773. At 0.74 it starts at 0.19 of the ramp -- small, but a
+    slope, unlike the 7e-8 of run 58.
     """
     agent = env.scene[asset_cfg.name]
     # ``env._posture`` rather than a private copy of the same trigonometry:
@@ -1935,12 +2114,106 @@ def punch_speed(env, agent: str) -> torch.Tensor:
     return punch_speed_by_hand(env, agent).amax(dim=-1)
 
 
+def guard_forward(env, agent: str) -> torch.Tensor:
+    """Lead of the *lagging* glove ahead of the own torso centre, in metres.
+
+    Telemetry for ``low_forward_guard``, whose payoff is multiplied by
+    ``0.35 + 0.65 * clamp(lead / guard_front_m)``. That factor could not be
+    read from the reward column at all: once the height ramp is at its top the
+    product is zero no matter what the hands do, so "the term pays nothing"
+    and "the gloves are not in front" looked identical for two runs. Logging
+    the lead on its own makes the two separable, and the minimum rather than
+    the mean is the honest one -- the term uses the lagging hand because one
+    hand in front is a stance, two is a guard.
+    """
+    ego_agent = env.scene[agent]
+    posture = env._posture(agent)
+    torso = ego_agent.data.body_pos_w[
+        :, ego_agent.body_names.index(STRIKE_TARGET), :2
+    ]
+    hands = ego_agent.data.body_pos_w[
+        :, [ego_agent.body_names.index(n) for n in HANDS], :2
+    ]
+    cos, sin = posture["heading"].cos(), posture["heading"].sin()
+    forward = (
+        (hands[..., 0] - torso[:, None, 0]) * cos[:, None]
+        + (hands[..., 1] - torso[:, None, 1]) * sin[:, None]
+    )
+    return forward.amin(dim=-1)
+
+
+def ankle_spare(env, agent: str) -> torch.Tensor:
+    """Push-off left in the tighter ankle, radians above its soft lower limit.
+
+    Telemetry for the no-fall gate in ``low_forward_guard``. On the boxing URDF
+    this reads 0.44 rad standing at 0.706 m, 0.11 at 0.556 and 0.02 at the
+    flat-foot floor of 0.506, so it is the one number that says whether a
+    squat can still be stood back up out of. Measured offline it was convincing;
+    measured online it has never been printed, which is exactly how a gate
+    worth a third of the money can quietly become a gate worth nothing.
+    """
+    ego_agent = env.scene[agent]
+    ids = [ego_agent.joint_names.index(name) for name in ANKLE_PITCH]
+    return (
+        ego_agent.data.joint_pos[:, ids]
+        - ego_agent.data.soft_joint_pos_limits[:, ids, 0]
+    ).amin(dim=-1)
+
+
+def fist_torso_gap(env, agent: str) -> torch.Tensor:
+    """Vertical offset from each glove to the opponent's trunk centre, metres.
+
+    Shape ``[worlds, hands]``. This is the "20 cm" the match replay is about,
+    and it was not a number anywhere in the table, the log, or the reward:
+    nothing in the code was a function of it.
+
+    From ``match_01M8P83K49DADZ65TMY58WAYN5.hdf5`` (our fighter red, model
+    728, against blue 755): red's five scoring contacts sat at 0.984-1.006 m
+    because the head was the only thing at the height its glove travelled at,
+    while blue's trunk sat at 0.792 m and its glove touched it 526 times in
+    60 s. The gap is 0.21 m. Red's reach metric did not flag it -- ``reach_m``
+    is dominated by the 0.60 m horizontal component, so 21 cm of vertical
+    error is a 36% correction on a term already inside its tolerance band. The
+    two bodies are not the same target either: a head is a 0.10 m sphere that
+    moves, a trunk is a 0.17 x 0.12 m plate. Copying the opponent means getting
+    the glove into the plate's plane, which is what this measures.
+    """
+    ego_agent = env.scene[agent]
+    opponent_agent = env.get_opponent(agent)
+    torso = opponent_agent.data.body_pos_w[
+        :, opponent_agent.body_names.index(STRIKE_TARGET), 2
+    ]
+    hands = [ego_agent.body_names.index(name) for name in HANDS]
+    return (ego_agent.data.body_pos_w[:, hands, 2] - torso[:, None]).abs()
+
+
+def press_level(
+    env,
+    agent: str,
+    level_full_m: float = 0.06,
+    level_zero_m: float = 0.30,
+) -> torch.Tensor:
+    """How level each glove is with the opponent's trunk, in ``[0, 1]``.
+
+    A ramp from ``level_zero_m`` (no money) to ``level_full_m`` (all of it),
+    not a kernel on the target. The lesson of run 58 is paid for already: a
+    Gaussian centred on a goal the policy is 4 sigma away from is worth
+    ``exp(-16.5) = 7e-8`` and moves nothing in 52 updates. The measured gap is
+    0.21 m, so the zero point has to sit *beyond* that or the new term starts
+    life with the same dead gradient the old one died of; 0.30 m leaves 0.09 m
+    of usable slope above the current state.
+    """
+    gap = fist_torso_gap(env, agent)
+    span = max(level_zero_m - level_full_m, 1e-6)
+    return ((level_zero_m - gap) / span).clamp(0.0, 1.0)
+
+
 def range_reward(
     env,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-    target_distance: float = 0.88,
+    target_distance: float = 0.66,
     outer_sigma: float = 0.50,
-    inner_sigma: float = 0.14,
+    inner_sigma: float = 0.24,
 ) -> torch.Tensor:
     """Cauchy attractor on the torso gap at punching range.
 
@@ -1968,6 +2241,17 @@ def range_reward(
     lean the chest into the opponent -- which scores penetration-recovery
     impulses and is exactly the behaviour that produces falls. Arm's length is
     where a jab can be thrown, so that is where the attractor belongs.
+
+    Retargeted again, to 0.66 m, and the inner sigma widened from 0.14 to 0.24,
+    because the 0.88 m reading came from *our* fighter and the winners of both
+    recorded matches fight at 0.575 m and 0.662 m. The anti-crowding slope was
+    priced against a jab; what actually wins this ruleset is a sustained press,
+    and a press at 0.88 m of chest gap is geometrically impossible -- the arm
+    is 0.75 m long. Charging 0.66 m at all with the old inner sigma would have
+    billed the winning range as crowding: at 0.575 m the kernel falls to 0.26 of
+    its peak, i.e. the term would pay the loser's distance and tax the winner's.
+    0.24 keeps a slope (0.60 m costs 21% of the plateau) without banning the
+    clinch the referee pays for.
     """
     offset = torso_gap(env, asset_cfg.name) - target_distance
     sigma = torch.where(

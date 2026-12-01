@@ -912,6 +912,11 @@ class OnPolicyRunner:
                     # same number and a fighter that leans 10 deg back half
                     # the time looks identical to a stable one.
                     "pitch_deg": mean_valid(metrics.get("pitch_deg", empty)),
+                    # The waist's share of that pitch, in radians, signed the
+                    # same way. ``pitch_deg`` alone cannot say whether a lean
+                    # was bought at the waist (free, keeps the ankles) or at
+                    # the pelvis (spends the push-off the recovery needs).
+                    "waist_pitch": mean_valid(metrics.get("waist_pitch", empty)),
                     # Signed sideways lean, and the reason it matters: the
                     # reward's ``com_support`` charges an isotropic 0.22 m
                     # radius, but a boxer's base is long front to back and
@@ -928,6 +933,31 @@ class OnPolicyRunner:
                     # and the projection cannot be told apart from its mean.
                     "stance_w_m": mean_valid(metrics.get("stance_w", empty)),
                     "stance_d_m": mean_valid(metrics.get("stance_d", empty)),
+                    # The two inputs that decide whether ``low_forward_guard``
+                    # can pay at all. ``guard_fwd_m`` is the lagging glove's
+                    # lead over the own trunk (its payoff multiplier, 0.15 m
+                    # saturates); ``ankle_spare_rad`` is the push-off left in
+                    # the tighter ankle (its no-fall gate, 0.05 rad
+                    # saturates). A posture term that logs 0.000 while both
+                    # of these are healthy is a wiring bug; one that logs
+                    # 0.000 with ``ankle_spare_rad`` near 0 is the gate doing
+                    # its job. Without the pair the two are indistinguishable,
+                    # which cost two runs.
+                    "guard_fwd_m": mean_valid(metrics.get("guard_fwd", empty)),
+                    "ankle_spare_rad": mean_valid(
+                        metrics.get("ankle_spare", empty)
+                    ),
+                    # The same idea for ``press``. Its payoff is
+                    # ``level x load`` summed over hands, so a run that logs
+                    # ``reward/press`` at 0 has three possible causes and these
+                    # two columns separate them: ``press_level`` near 0 means
+                    # the glove is not at the trunk's height (the 20 cm), near 1
+                    # with income still 0 means the glove is level but not
+                    # loaded (distance, not height). ``fist_gap_m`` is the raw
+                    # offset in metres, so the target can be checked directly
+                    # against the replay's 0.21 m.
+                    "press_level": mean_valid(metrics.get("press_level", empty)),
+                    "fist_gap_m": mean_valid(metrics.get("fist_gap", empty)),
                     "dcm_lat_m": mean_valid(metrics.get("dcm_lat", empty)),
                     "dcm_fwd_m": mean_valid(metrics.get("dcm_fwd", empty)),
                     # ``dcm_lat == com_lat + v_lat / omega``, so these four are

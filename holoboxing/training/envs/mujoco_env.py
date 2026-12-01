@@ -47,7 +47,11 @@ from holoboxing.training.tasks.combat.mdp.observations import (
     ActorObservationNoise,
 )
 from holoboxing.training.tasks.combat.mdp.rewards import (
+    ankle_spare,
+    fist_torso_gap,
+    guard_forward,
     hand_reach,
+    press_level,
     punch_speed,
     reset_punch_state,
     torso_gap,
@@ -101,6 +105,7 @@ POSTURE_KNEE = (
     JOINT_NAMES.index("left_knee_joint"),
     JOINT_NAMES.index("right_knee_joint"),
 )
+POSTURE_WAIST_PITCH = JOINT_NAMES.index("waist_pitch_joint")
 # Neutral stance is hip_pitch -0.312 rad / knee 0.669 rad (see NOMINAL), so a
 # learned ``hip_pitch`` rising toward 0 with ``knee`` falling toward 0 is the
 # fighter standing up relative to the pose it started from.
@@ -1042,6 +1047,17 @@ class MujocoSandbagEnv:
             "heading": heading,
             "hip_pitch": body.joint_pos[:, list(POSTURE_HIP)].mean(-1),
             "knee": body.joint_pos[:, list(POSTURE_KNEE)].mean(-1),
+            # Where the forward lean is coming from. ``pitch_deg`` above is the
+            # trunk's own angle, and two bodies can hold the same 40 deg with
+            # completely different joints: one bends at the waist with the
+            # pelvis upright, the other tips the whole pelvis over the toes.
+            # The first keeps the hips free to step and costs no ankle range,
+            # the second spends the recovery budget that a fall needs. A
+            # replay of a losing match measured exactly this split -- the
+            # winning fighter held 54 deg of trunk lean as 27 deg of pelvis
+            # tilt plus 27 deg of waist -- so the two halves are logged apart
+            # rather than as one number that cannot be acted on.
+            "waist_pitch": body.joint_pos[:, POSTURE_WAIST_PITCH],
         }
 
     def _dcm_split(self, agent, heading):
@@ -1264,6 +1280,27 @@ class MujocoSandbagEnv:
                 # contact at all. gap_m measures chests; this measures the
                 # fist, which is what has to arrive.
                 "reach": hand_reach(self, agent),
+                # The two multipliers of ``low_forward_guard``, printed on
+                # their own because the reward column cannot be decomposed
+                # from the outside: with the height ramp at its top the term
+                # is 0 whichever way the gloves or the ankles are, so for two
+                # runs "0.000" was read as "the pose is not being rewarded"
+                # when it could equally have been "the gate is shut". Guard
+                # lead in metres (negative means the glove is behind the
+                # chest) and push-off in radians (0.44 standing, 0.02 at the
+                # flat-foot floor).
+                "guard_fwd": guard_forward(self, agent),
+                "ankle_spare": ankle_spare(self, agent),
+                # The two multipliers of ``press``, logged on their own for the
+                # same reason as the pair above. ``press_level`` is 1 with the
+                # glove inside 6 cm of the opponent trunk's height and 0 at
+                # 30 cm; ``fist_gap`` is the raw vertical offset of the closest
+                # glove. The replay read 0.21 m on our own fighter while the
+                # winner sat inside 0.10, and no column in the log carried that
+                # number -- ``reach_m`` cannot, it is 0.60 m of horizontal with
+                # 0.21 m of vertical buried in it.
+                "press_level": press_level(self, agent).amax(dim=-1),
+                "fist_gap": fist_torso_gap(self, agent).amin(dim=-1),
                 "contact": (
                     self.scorer.peak_impulse(index) > 0.05
                 ).float(),

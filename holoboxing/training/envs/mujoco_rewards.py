@@ -43,7 +43,20 @@ RANGE_HANDOVER = (15, 45)
 # "stand at the right distance" rate that says nothing about what the hands do
 # there. The closing behaviour it bought is already in the checkpoint (gap
 # 0.83 -> 0.74 m), so the money is better spent on the punch.
-RANGE_WEIGHT = (1.8, 0.14)
+#
+# 0.14 -> 0.30, because the 0.74 m that floor was priced against turned out to
+# be a ceiling. Run 66 (press 3.0) and the press-8.0 run after it both park at
+# 0.73-0.75 m while the winner fights at 0.576, and the arithmetic of that
+# 18 cm is unforgiving: at 0.754 m a 0.75 m arm only lands fully extended, so
+# every touch needs a full retract-and-fire cycle and contact time saturates at
+# 0.27; at 0.576 the elbow keeps 0.18 m of slack and the same hand can re-fire
+# in place, which is how blue 755 holds 0.88 of the round. The scoreboard
+# already pays ~88/round for that jump, so this term is not here to buy it --
+# it is the small, return-neutral nudge that tips a knife-edge basin the policy
+# has not found on its own. Narrowing ``outer_sigma`` (0.50 -> 0.30) is the
+# half that matters: at the old shape 0.754 m still scored 0.92 of the plateau,
+# i.e. the term told the fighter it had already arrived.
+RANGE_WEIGHT = (1.8, 0.30)
 
 # The terms the referee also pays for, i.e. the ones that are the objective
 # rather than a hint about how to reach it. ``shape_scale`` multiplies every
@@ -335,25 +348,35 @@ def terms(
         # cm is the reason the duration never happens, so it is what has to be
         # in the reward.
         #
-        # 3.0 -> 8.0 after run 66 (u3910) delivered the height half and left
-        # the force half untouched. ``press_level`` 0.72 and ``fist_gap_m``
-        # 0.12 say the ramp is satisfied, but the reconstructed load is 0.077,
-        # i.e. 65 N per hand, and the run before read 0.074 at a pelvis 1.7 cm
-        # higher. Two numbers that did not move while everything around them
-        # did: force never got a price. Holding 250 N -- one point every
-        # 200 ms, the whole referee -- means putting body weight behind the
-        # hand, and that only happens from 0.576 m of chest gap, 15 cm inside
-        # where we fight. So this weight is not buying "force", it is buying
-        # the step-in and the lean that make force possible, and those two cost
-        # ~67/round the moment they tip over. At 3.0 the entire term was
-        # 10/round; that bet was never worth taking.
+        # Note what ``load`` saturates on: the referee's own 5 N*s. An 884 N
+        # spike and a 250 N lean pay the same. That is not a mistake in this
+        # term, it is the rule book -- surplus impulse above the threshold is
+        # consumed. So ``press`` prices *where the glove is* and *how often it
+        # is there*, never how hard it swings. Two consequences worth writing
+        # down because they are easy to get backwards:
         #
-        # Sizing at 8.0: 8.0 x 0.02 x 2 hands = 0.32/step at full level and
-        # load (3.2 per 0.2 s window against the 3.8 one scored point pays, so
-        # it is still a shadow of the referee and cannot outbid it). Per newton
-        # of per-hand force above the 50 N floor it is worth 4.8/round, so the
-        # road from today's 65 N to 250 N is worth ~890 -- more than the 67 a
-        # fall costs, which is the only reason the lean should ever start.
+        # 1. It pays a glove parked on the plate many times over what the same
+        #    N*s pays when it arrives as 20 ms pulses, because load is read per
+        #    control step. That bias is deliberate here: the two replays show
+        #    a glove that never leaves (blue 755's wrist stays 0.33-0.43 m from
+        #    our trunk centre 96% of the round, oscillating +-0.07 m at 2.3 Hz),
+        #    so "parked" is the measured style and pulsing out of it is what
+        #    the table was paying for with punch_cycle/landing_speed.
+        # 2. Points per contact-second are what the two sides differ on, not
+        #    force. Blue 755: 529 / (0.88 x 60 s) = 10.0, i.e. both gloves at
+        #    the 200 ms limit every time they touch. Run 66: 105 / (0.314 x 60)
+        #    = 5.6, so 44% of its contact time is thrown away. More force
+        #    cannot fix that; only staying on the plate can.
+        #
+        # 3.0 -> 8.0 after run 66 (u3910) delivered the height half (level 0.72,
+        # fist_gap 0.12) and left the continuity half where it was: raw income
+        # 0.056/step is 7.7% of the steps at full load, against ~20% for 755's
+        # rhythm. At 8.0 that is 27/round today, ~192 for the winner's contact
+        # fraction, 480 for a static two-hand 250 N lean -- still under the 400
+        # the score itself pays, so it stays a shaping term and cannot become
+        # the objective. Every newton above the 50 N floor is worth 1.7/round,
+        # so saturating load from today's 65 N is worth ~320 -- more than the
+        # 67 a fall costs, which is the only reason the lean should start.
         #
         # Read it with ``press_level`` and ``fist_gap_m``: income 0 with
         # ``fist_gap_m`` 0.20 means the ramp is working and the fighter will
@@ -463,15 +486,26 @@ def terms(
         # the term preferred the loser's spacing. 0.66/0.24 sits on the mean of
         # the two measured ranges and still charges crowding (0.60 m = 79%,
         # 0.45 m = 34%).
+        #
+        # 0.66 -> 0.61, outer 0.50 -> 0.30, inner 0.24 -> 0.20: 0.66 was the
+        # *mean* of two winners 0.087 m apart, and sitting on the mean bought
+        # neither geometry. The press needs the folded elbow, so the aim point
+        # moves to the winner's 0.575 plus 0.035 of margin -- a target of 0.61
+        # still pays the exact winning stance at 97% of the plateau. The outer
+        # sigma is the half that actually matters: Cauchy with 0.50 pays 0.92
+        # of the plateau at the 0.754 m we park at, so raising the weight alone
+        # would have been money for the distance we already stand at. At 0.30
+        # the same gap scores 0.81 and the 15 cm we want is worth a fifth of
+        # the term.
         (
             "range",
             annealed(iteration, RANGE_HANDOVER, RANGE_WEIGHT),
             rewards.range_reward,
             dict(
                 asset_cfg=own,
-                target_distance=0.66,
-                outer_sigma=0.50,
-                inner_sigma=0.24,
+                target_distance=0.61,
+                outer_sigma=0.30,
+                inner_sigma=0.20,
             ),
         ),
         (

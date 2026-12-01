@@ -102,6 +102,14 @@ def announce_build():
         mujoco_rewards.__file__, encoding="utf-8"
     ).read():
         marker += "+press8"
+    # Run 67 (press 8.0) held the gloves at trunk height 81% of the time and
+    # touched 27%: the fist hovers 15 cm short, because 0.75 m of arm at 0.754 m
+    # of chest gap only lands fully extended. ``range`` moved to 0.61 with a
+    # 0.30 outer sigma so the last 15 cm is worth a fifth of the term -- at the
+    # old 0.50 the parked distance already scored 0.92 and no weight could have
+    # bought it. The *shape* changed, so it belongs in the marker.
+    if "outer_sigma=0.30," in open(mujoco_rewards.__file__, encoding="utf-8").read():
+        marker += "+range61"
     print(f"[build] posture/press terms: {marker}")
     # The weights live in the table, not in the functions, so a stale table is
     # the failure this print is for: the reward would compute the new shape at

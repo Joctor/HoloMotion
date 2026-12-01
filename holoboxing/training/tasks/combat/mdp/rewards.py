@@ -1434,9 +1434,22 @@ def press_reward(
     and a trunk is a 0.17 x 0.12 m plate -- a glove that arrives 0.21 m high
     touches for one or two steps and leaves, and every one of those steps was
     paid in full. Duration is the *consequence* of height here, so height is
-    the variable that has to be multiplied in, and ``press`` is deliberately
-    priced at 3.0 against ``impulse_progress``'s 5.0: it is that same money
-    weighted by level, so it can sharpen the gradient but can never outbid it.
+    the variable that has to be multiplied in, and ``press`` is that same
+    money weighted by level. Its weight (8.0 since run 66) is above
+    ``impulse_progress``'s 5.0 on purpose: that term pays for impulse arriving
+    anywhere, this one only for impulse arriving at the plate, so their ratio
+    is the price of aiming rather than a duplication. What ``press`` can never
+    outbid is the score itself -- one full two-hand press of 200 ms is 3.2, and
+    the point it produces pays 3.8.
+
+    Priced for *continuity*, not for force: ``load`` saturates at the referee's
+    own 5 N*s, so an 884 N spike and a 250 N lean pay the same, and because
+    load is read per control step a glove parked on the plate collects several
+    times what the same N*s collects as 20 ms pulses. Both replays show a
+    parked glove -- blue 755's wrist stays 0.33-0.43 m from our trunk centre
+    96% of the round, oscillating +-0.07 m at 2.3 Hz -- and the pair's real gap
+    is points per contact-second: 10.0 for 755 (529 / (0.88 x 60 s), both
+    gloves at the 200 ms limit) against 5.6 for run 66.
 
     Two multipliers, both ramps over the range the policy actually occupies:
 
@@ -2240,9 +2253,9 @@ def press_level(
 def range_reward(
     env,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-    target_distance: float = 0.66,
-    outer_sigma: float = 0.50,
-    inner_sigma: float = 0.24,
+    target_distance: float = 0.61,
+    outer_sigma: float = 0.30,
+    inner_sigma: float = 0.20,
 ) -> torch.Tensor:
     """Cauchy attractor on the torso gap at punching range.
 
@@ -2281,6 +2294,28 @@ def range_reward(
     its peak, i.e. the term would pay the loser's distance and tax the winner's.
     0.24 keeps a slope (0.60 m costs 21% of the plateau) without banning the
     clinch the referee pays for.
+
+    Retargeted a third time, to 0.61 m, and the *outer* sigma cut from 0.50 to
+    0.30. The 0.66 m that this docstring used to defend was the arithmetic mean
+    of 0.575 and 0.662, and a mean of two stances buys neither. Thirty updates
+    of press-8.0 telemetry then showed where the fighter actually parks: a gap
+    of 0.73-0.75 m, with the gloves at the right *height* 81% of the time
+    (``press_level`` 0.809) and actually touching 27% of the time
+    (``contact_frac`` 0.266). That pair has only one reading -- the fist hovers
+    10-15 cm short of the plate -- and it is a geometry, not a habit: with a
+    0.75 m arm and 0.754 m of chest gap every touch has to be fully extended,
+    so no glove can stay on the plate and ``load`` is zero. At 0.576 m the
+    elbow keeps 0.18 m of slack and the same hand re-fires in place, which is
+    how blue 755 holds 0.88 of the round.
+
+    The outer sigma is the half that was doing the damage. Cauchy with a 0.50 m
+    scale scores ``1/(1+(0.144/0.50)^2) = 0.92`` of the plateau at 0.754 m, so
+    the old shape told a parked fighter it had already arrived and no weight
+    increase could have paid for the last 15 cm -- the term pays for a distance
+    it does not distinguish. At 0.30 the same gap scores 0.81 and the approach
+    to 0.61 is worth a fifth of the term, while 0.60 m (the crowding edge this
+    term is supposed to charge) drops to 0.998 of the plateau and 0.45 m to
+    0.61, i.e. the anti-lean slope survives.
     """
     offset = torso_gap(env, asset_cfg.name) - target_distance
     sigma = torch.where(

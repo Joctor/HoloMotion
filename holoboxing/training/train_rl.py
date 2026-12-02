@@ -472,20 +472,6 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
-        "--self-jab-waist-lock",
-        action="store_true",
-        default=False,
-        help=(
-            "hold the three waist joints (yaw, roll, pitch) at their reset "
-            "angles for the whole episode. The 225D reference pins the pelvis "
-            "and the wrists but has no torso row, so without this the "
-            "pelvis-to-shoulder segment is free: run 4286 leaned 28.6 deg and "
-            "moved the shoulder 0.19 m, more than the 0.17 m a jab asks for, "
-            "so the elbow never had to fold. This removes that path instead "
-            "of repricing it. Off by default, so archived runs are unchanged."
-        ),
-    )
-    parser.add_argument(
         "--spawn-gap",
         type=float,
         default=0.0,

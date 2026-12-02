@@ -75,6 +75,21 @@ def main(argv=None):
         help="PyTorch device after CUDA_VISIBLE_DEVICES remapping",
     )
     parser.add_argument("--num-envs", type=int)
+    parser.add_argument(
+        "--spawn-gap",
+        type=float,
+        default=0.0,
+        help=(
+            "torso-to-torso distance in metres the pair is placed at on every "
+            "reset (0 = whatever the shipped initial state has). The 755 "
+            "replay fights at a 0.549 m median and 93%% of the round inside "
+            "0.4-0.6 m, so anything above ~0.65 m cannot be fixed by a reward: "
+            "the arm is 0.746 m at full extension and a folded press needs the "
+            "target inside 0.66 m. This is a placement, not a translation of "
+            "the reference; sliding the reference root makes the standing "
+            "tracker fall over within four updates."
+        ),
+    )
     args = parser.parse_args(argv)
     if not (
         args.supervised_checkpoint

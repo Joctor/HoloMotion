@@ -2,6 +2,10 @@ from __future__ import annotations
 from typing import List
 
 import torch
+from holoboxing.evaluation.runtime.fall_rules import (
+    FALL_BODY_NAMES,
+    FALL_HEIGHT_M,
+)
 from holoboxing.training.envs.entities import SceneEntityCfg
 from holoboxing.training.tasks.combat.mdp.geometry import (
     quat_apply_wxyz as quat_apply,
@@ -954,3 +958,287 @@ def foot_lift_reward(
 
     # Sum rewards across all feet (both left and right ankle)
     return torch.sum(height_reward, dim=1)
+
+
+# =============================================================================
+# 755 replication terms.
+#
+# Everything below reads ``env.scorer[agent]`` (see ``mdp/scoring.py``), which
+# reproduces the referee's 20 ms / 5 N*s / 200 ms rule. The design rule for this
+# block is one sentence: **no term pays for a pose that is not touching.**
+#
+# That rule is why the old table lost. ``low_forward_guard`` paid 50.8 per round
+# for a guard held in the air, ``range`` paid 23.3 for a distance already
+# reached, ``capture_step`` 17.9 for standing where it already stood -- 88% of
+# the income was collectable without ever touching the opponent, and the policy
+# collected it. The winner of both replays spends 88% of its time *in contact*,
+# so at that level of play "posture" and "contact" are the same event; pricing
+# them separately is what let the two come apart.
+#
+# The measured signature this block is built to reproduce (blue, match 1):
+#   529 points / 60 s        median 105 ms between hits (p10 90, p90 130)
+#   6.84 N*s per hit         0.77 m/s glove speed (pushing, not swinging)
+#   105.1 s of contact       contact height 0.792 m, 526/529 on the trunk
+#   0.549 m root gap         269 left / 260 right (both hands score)
+#   53.9 deg trunk pitch     0.54-0.68 rad elbow swing, in anti-phase
+# =============================================================================
+
+FISTS = ("left_wrist_yaw_link", "right_wrist_yaw_link")
+ELBOWS = ("left_elbow_joint", "right_elbow_joint")
+TRUNK = "torso_link"
+
+
+def _scorer(env, agent):
+    scorer = getattr(env, "scorer", None)
+    if scorer is None:
+        raise RuntimeError(
+            "env.scorer is missing: the 755 terms need the referee clock, "
+            "see mdp/scoring.py and MujocoSandbagEnv.step"
+        )
+    return scorer[agent]
+
+
+def _fist_and_trunk(env, agent):
+    ego = env.scene[agent]
+    other = env.get_opponent(agent)
+    fists = [ego.body_names.index(n) for n in FISTS]
+    trunk = ego.body_names.index(TRUNK)
+    opp_trunk = other.body_names.index(TRUNK)
+    return ego, other, fists, trunk, opp_trunk
+
+
+def press_level(
+    env,
+    agent: str,
+    full_m: float = 0.06,
+    zero_m: float = 0.30,
+) -> torch.Tensor:
+    """How level each glove is against the opponent's trunk, ``[worlds, 2]``.
+
+    1 inside 6 cm of the trunk's own height, 0 at 30 cm. The winner's contact
+    height is 0.792 m against a trunk centre at ~0.805 m, i.e. 1.3 cm -- it is
+    not aiming at a height, it is aiming at the plate. A glove 21 cm high
+    touches a 0.10 m head for one step and leaves; that was the losing
+    behaviour the old ``impulse_progress`` paid in full.
+    """
+    ego, other, fists, _, opp_trunk = _fist_and_trunk(env, agent)
+    fist_z = ego.data.body_pos_w[:, fists, 2]
+    trunk_z = other.data.body_pos_w[:, opp_trunk, 2].unsqueeze(-1)
+    error = (fist_z - trunk_z).abs()
+    span = max(zero_m - full_m, 1e-6)
+    return ((zero_m - error) / span).clamp(0.0, 1.0)
+
+
+def elbow_flexion(
+    env,
+    agent: str,
+    straight_rad: float = 0.35,
+    folded_rad: float = 1.45,
+) -> torch.Tensor:
+    """Elbow fold per hand, ``0`` straight, ``1`` at the winner's fold.
+
+    The ramp ends are geometry, not taste. With a 0.28 m upper arm and a 0.47 m
+    forearm-plus-glove the shoulder-to-glove reach is 0.746 m at 12 deg and
+    0.575 m at 83 deg, so 0.35 rad is where "straight" ends and 1.45 rad is the
+    fold the winner holds. The 0.17 m between those two lengths is exactly the
+    per-punch stroke measured in the replay (0.139 / 0.115 m).
+
+    The joint runs -1.05..2.09 rad on a 25 N*m actuator, so both ends are
+    comfortable: this is a posture the body can hold, not a limit being pushed.
+    """
+    ego = env.scene[agent]
+    ids = [ego.joint_names.index(n) for n in ELBOWS]
+    q = ego.data.joint_pos[:, ids]
+    span = max(folded_rad - straight_rad, 1e-6)
+    return ((q - straight_rad) / span).clamp(0.0, 1.0)
+
+
+def official_point_reward(
+    env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
+) -> torch.Tensor:
+    """Points the referee actually awarded this step, 0/1/2.
+
+    The only term in the table that is not a proxy. Everything else here is a
+    guess about what produces these; this is the thing itself, and it is why a
+    run that games the rest of the table still cannot fake a score.
+    """
+    scorer = _scorer(env, asset_cfg.name)
+    return scorer.scored.sum(-1).to(env.scene[asset_cfg.name].data.root_pos_w.dtype)
+
+
+def press_reward(
+    env,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    level_full_m: float = 0.06,
+    level_zero_m: float = 0.30,
+    fold_floor: float = 0.35,
+    curve: float = 0.5,
+) -> torch.Tensor:
+    """Force on the plate, level, and folded -- the winner's contact per hand.
+
+    ``load`` is the 20 ms window against the referee's own 5 N*s, so full money
+    is exactly "one point's worth of force" and nothing above it pays more: a
+    600 N spike and a 250 N lean are the same point, which is what makes
+    *duration* the thing worth learning.
+
+    ``curve=0.5`` exists because of a measurement, not a preference. Contact in
+    the run this replaced read 0.25 N*s, i.e. 1% of a linear ramp, so ``level``
+    (0.94) and ``fold`` (0.37) were both multiplying 0.01 and the term paid 1.1
+    per round against a potential of 24000. A square root keeps 5 N*s as full
+    money and makes 0.25 N*s worth 20%, so the gradient at the bottom -- where
+    the policy stands -- is 19x steeper without changing what "full" means.
+
+    ``fold`` splits this weight rather than adding to it: a straight arm keeps
+    35%, a folded one all of it. Duplicating the product at a second weight was
+    tried and is only a price rise on the glove already on the plate.
+    """
+    scorer = _scorer(env, asset_cfg.name)
+    level = press_level(env, asset_cfg.name, level_full_m, level_zero_m)
+    load = (scorer.impulse / max(scorer.threshold, 1e-6)).clamp(0.0, 1.0)
+    if curve != 1.0:
+        load = load.pow(curve)
+    flex = elbow_flexion(env, asset_cfg.name)
+    return (level * load * (fold_floor + (1.0 - fold_floor) * flex)).sum(-1)
+
+
+def cadence_reward(
+    env,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    target_s: float = 0.105,
+    sigma_s: float = 0.045,
+) -> torch.Tensor:
+    """Pay for re-firing on the winner's clock, per hand, on the step it lands.
+
+    This is the one term with no ancestor in the old table, and it is the whole
+    difference between a glove parked on the plate and a glove that keeps
+    hitting it. ``press`` prices force and duration; it cannot tell a 105 ms
+    re-fire from a hand that never moved, because both hold the same 5 N*s.
+
+    The target is the replay's own median (105 ms, p10 90 / p90 130). At 50 Hz
+    that is 5.25 control steps, so the achievable values are 0.10 s and 0.12 s;
+    ``sigma`` 45 ms is wide enough that both read as "on the clock" and a
+    210 ms single-hand rhythm does not (it lands at 1.2 sigma, ~24%).
+
+    Paid only on a hit, and only once: a fighter that lands nothing earns
+    nothing here, and a fighter that lands a burst earns per hit, which is
+    exactly how the referee pays.
+    """
+    scorer = _scorer(env, asset_cfg.name)
+    error = (scorer.interval - target_s) / max(sigma_s, 1e-6)
+    shape = torch.exp(-error * error)
+    return torch.where(
+        scorer.scored, shape, torch.zeros_like(shape)
+    ).sum(-1)
+
+
+def contact_keep_reward(
+    env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
+) -> torch.Tensor:
+    """Per hand, per second, for staying on the opponent at all.
+
+    The winner is in contact 105.1 s of a 60 s round -- 88% of the time, both
+    hands, against 3.4% for the fighter it beat. This is the cheapest term in
+    the table and the one the replay says matters most by duration alone: a
+    glove that leaves the plate cannot score no matter how well it is aimed.
+
+    The gate is 0.05 N*s (2.5 N of mean force), deliberately far below the
+    referee's 5 N*s, so it pays *presence* rather than force and does not
+    double-count ``press``.
+    """
+    scorer = _scorer(env, asset_cfg.name)
+    return scorer.contact.sum(-1).to(scorer.points.dtype)
+
+
+def gap_hold_reward(
+    env,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    target_m: float = 0.549,
+    tol_m: float = 0.09,
+) -> torch.Tensor:
+    """Pay for fighting at the winner's distance *while touching*.
+
+    The replay's root gap is 0.549 m median and 93% of the round is fought
+    between 0.4 and 0.6 m. The old ``range`` term paid for closing distance and
+    kept paying after the distance was reached, which is a salary for standing
+    still; this one pays only on contact steps, so a fighter that backs off to
+    a comfortable arm's length collects nothing for it.
+
+    ±9 cm is one glove width either side of the median: at 0.549 m a folded arm
+    (0.575-0.66 m of reach) can press into the plate, and at 0.64 m it cannot
+    fold without losing the target.
+    """
+    ego, other, _, trunk, opp_trunk = _fist_and_trunk(env, asset_cfg.name)
+    gap = (
+        ego.data.body_pos_w[:, trunk, :2]
+        - other.data.body_pos_w[:, opp_trunk, :2]
+    ).norm(dim=-1)
+    shape = (1.0 - (gap - target_m).abs() / max(tol_m, 1e-6)).clamp(0.0, 1.0)
+    touching = _scorer(env, asset_cfg.name).any_contact.to(shape.dtype)
+    return shape * touching
+
+
+def strike_speed_reward(
+    env,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    target_mps: float = 0.77,
+    sigma_mps: float = 0.35,
+) -> torch.Tensor:
+    """Pay for the *pushing* speed of a glove that is already touching.
+
+    The number that surprised the replay: the winner's glove moves at 0.77 m/s,
+    not at the 3.54 m/s of the fighter it beat. A 0.77 m/s glove with 600 N on
+    it is leaning and re-firing; 3.54 m/s is a flying cross that lands one point
+    and needs a second to come back. The old table's ``punch_mps`` ceiling
+    reward pointed the wrong way -- at a fast single shot.
+
+    Relative to the ego trunk, so walking forward is not a punch. Measured on
+    contact steps only; a glove in the air is priced by nothing here.
+    """
+    ego, _, fists, trunk, _ = _fist_and_trunk(env, asset_cfg.name)
+    fist_v = ego.data.body_vel_w[:, fists, :3]
+    trunk_v = ego.data.body_vel_w[:, trunk, :3].unsqueeze(-2)
+    speed = (fist_v - trunk_v).norm(dim=-1)
+    error = (speed - target_mps) / max(sigma_mps, 1e-6)
+    shape = torch.exp(-error * error)
+    return (shape * _scorer(env, asset_cfg.name).contact).sum(-1)
+
+
+def two_hands_reward(
+    env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
+) -> torch.Tensor:
+    """Pay on a hit for having two scoring channels, not one.
+
+    The referee keeps a separate 200 ms cooldown per hand, so the second glove
+    is a whole second channel, and the winner used it: 269 left against 260
+    right, versus 73 / 119 for the fighter it beat. A one-handed fighter still
+    earns its hits; it just does not earn this.
+    """
+    scorer = _scorer(env, asset_cfg.name)
+    paid = scorer.any_scored.to(scorer.points.dtype)
+    return scorer.balance() * paid
+
+
+def fall_penalty(
+    env,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    safe_m: float = 0.45,
+) -> torch.Tensor:
+    """Quadratic ramp from the 0.30 m fall line up to a safe height.
+
+    The only penalty in the table that is a continuous function of the body,
+    and it exists because the referee's KO needs three continuous seconds below
+    0.30 m -- with a 24-step credit horizon that event is unreachable from the
+    policy's own gradient. A ramp that starts where danger starts (0.45 m, the
+    lowest scoring body in a normal stance is 0.505 m) gives the warning
+    without taxing the crouch the winner actually holds (pelvis 0.657 m).
+
+    Squared rather than linear: at 0.40 m it charges a quarter of full, so a
+    fighter that dips for a moment is not billed like one that is going down,
+    while the last 5 cm before the line is four times steeper than a ramp.
+    """
+    ego = env.scene[asset_cfg.name]
+    floor = env.physics.floor_height
+    ids = [ego.body_names.index(n) for n in FALL_BODY_NAMES]
+    height = (ego.data.body_pos_w[:, ids, 2] - floor).amin(-1)
+    span = max(safe_m - FALL_HEIGHT_M, 1e-6)
+    return ((safe_m - height).clamp_min(0.0) / span).pow(2)

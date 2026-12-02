@@ -36,10 +36,9 @@ def terminate_reward(env, asset_cfg, minimum_height):
 
 def terms(agent):
     own = entity(agent)
-    other = "robot_B" if agent == "robot_A" else "robot_A"
     sensor = entity("contact_sensor_" + agent)
-    opponent = entity("contact_sensor_" + other)
     if agent == "robot_B":
+        # The sandbag keeps its two terms: it is scenery, not a student.
         return [
             (
                 "stand_still",
@@ -54,11 +53,90 @@ def terms(agent):
                 dict(asset_cfg=own, upright_threshold=0.7, with_angular=True),
             ),
         ]
+    # ------------------------------------------------------------------
+    # The 755 table. One design rule: every positive term is gated on
+    # contact. The table this replaced paid 88% of its income for a pose
+    # held in the air (guard 50.8, range 23.3, capture 17.9 per round), and
+    # the policy collected all of it while fighting 1.75 m away. The winner
+    # of both replays is in contact 88% of the round, so at that level the
+    # pose and the contact are the same event; pricing them apart is what
+    # let them come apart.
+    #
+    # Weights are per second (the env multiplies by dt=0.02). At the
+    # winner's own rates -- 529 points, 105 s of contact, 105 ms cadence --
+    # this pays roughly 106 / 36 / 63 / 8 per round, so the score is the
+    # largest single item and no shaping term can outbid it.
+    # ------------------------------------------------------------------
     return [
         (
-            "action_rate_l2",
-            -0.05,
-            rewards.custom_action_rate_l2,
+            "official_point",
+            10.0,
+            rewards.official_point_reward,
+            dict(asset_cfg=own),
+        ),
+        (
+            "press",
+            6.0,
+            rewards.press_reward,
+            dict(
+                asset_cfg=own,
+                level_full_m=0.06,
+                level_zero_m=0.30,
+                fold_floor=0.35,
+                # Square root: measured contact is 0.25 N*s, which a linear
+                # ramp reads as 1% and therefore multiplies every other
+                # multiplier by ~0. See press_reward.
+                curve=0.5,
+            ),
+        ),
+        (
+            "cadence",
+            3.0,
+            rewards.cadence_reward,
+            dict(asset_cfg=own, target_s=0.105, sigma_s=0.045),
+        ),
+        (
+            "contact_keep",
+            1.0,
+            rewards.contact_keep_reward,
+            dict(asset_cfg=own),
+        ),
+        (
+            "gap_hold",
+            0.8,
+            rewards.gap_hold_reward,
+            dict(asset_cfg=own, target_m=0.549, tol_m=0.09),
+        ),
+        (
+            "strike_speed",
+            0.6,
+            rewards.strike_speed_reward,
+            dict(asset_cfg=own, target_mps=0.77, sigma_mps=0.35),
+        ),
+        (
+            "two_hands",
+            0.4,
+            rewards.two_hands_reward,
+            dict(asset_cfg=own),
+        ),
+        # ---- safety floor: penalties only, no income -------------------
+        (
+            "fall_penalty",
+            # -200 per second is -4 per step on the ramp, so a fighter that
+            # goes down and stays down for the referee's 3 s confirmation pays
+            # ~600 against a round income of ~210. Three times the income is
+            # enough to make falling the worst thing on the table without
+            # making standing still the safest: an upright stance is 0.505 m
+            # and the ramp starts at 0.45, so no legal posture pays anything
+            # here -- the winner's own 0.657 m pelvis is 14 cm clear of it.
+            -200.0,
+            rewards.fall_penalty,
+            dict(asset_cfg=own),
+        ),
+        (
+            "joint_limit",
+            -2.0,
+            joint_limits,
             dict(asset_cfg=own),
         ),
         (
@@ -74,53 +152,11 @@ def terms(agent):
                 threshold=0.1,
             ),
         ),
-        ("joint_limit", -2.0, joint_limits, dict(asset_cfg=own)),
         (
-            "facing_reward",
-            1.2,
-            rewards.facing_reward,
-            dict(asset_cfg=own, target_body_name="torso_link", sigma=0.5),
-        ),
-        (
-            "vel_reward",
-            0.5,
-            rewards.vel_reward,
-            dict(
-                asset_cfg=own,
-                target_body_name="torso_link",
-                sigma=0.25,
-                tar_speed=1.0,
-            ),
-        ),
-        (
-            "strike_reward",
-            0.3,
-            rewards.strike_reward,
-            dict(
-                asset_cfg=own,
-                sensor_cfg_ego=entity(sensor.name, ["torso_link"]),
-                sensor_cfg_opponent=entity(opponent.name, ["torso_link"]),
-                target_body_weights=[1.0],
-            ),
-        ),
-        (
-            "active_hit_shaping_reward",
-            1.5,
-            rewards.active_hit_shaping_reward,
-            dict(
-                asset_cfg=own,
-                hit_body_names=["left_wrist_yaw_link", "right_wrist_yaw_link"],
-                target_body_names=["torso_link"],
-                sigma=1.0,
-                vel_threshold=0.8,
-                gate_temperature=10.0,
-            ),
-        ),
-        (
-            "terminate_reward",
-            0.3,
-            terminate_reward,
-            dict(asset_cfg=own, minimum_height=0.4),
+            "action_rate_l2",
+            -0.05,
+            rewards.custom_action_rate_l2,
+            dict(asset_cfg=own),
         ),
         (
             "energy_saving_penalty",
@@ -138,66 +174,6 @@ def terms(agent):
                         for part in ("waist", "shoulder", "elbow", "wrist")
                     )
                 ],
-            ),
-        ),
-        (
-            "offensive_hit_reward_punch",
-            50.0,
-            rewards.offensive_hit_reward_punch,
-            dict(
-                asset_cfg=own,
-                sensor_cfg1=entity(
-                    sensor.name,
-                    ["left_wrist_yaw_link", "right_wrist_yaw_link"],
-                ),
-                sensor_cfg2=entity(opponent.name, ["torso_link"]),
-                threshold=1.0,
-                vel_threshold=1.0,
-                relative_by_ego=True,
-            ),
-        ),
-        (
-            "defensive_hit_penalty_punch",
-            -8.0,
-            rewards.defensive_hit_penalty_punch,
-            dict(
-                asset_cfg=own,
-                sensor_cfg1=entity(
-                    opponent.name,
-                    [
-                        "left_ankle_roll_link",
-                        "right_ankle_roll_link",
-                        "left_wrist_yaw_link",
-                        "right_wrist_yaw_link",
-                    ],
-                ),
-                sensor_cfg2=entity(
-                    sensor.name,
-                    [
-                        "right_hip_roll_link",
-                        "left_hip_roll_link",
-                        "torso_link",
-                    ],
-                ),
-                threshold=1.0,
-                vel_threshold=1.0,
-                relative_by_ego=True,
-            ),
-        ),
-        (
-            "complete_punch_reward",
-            0.05,
-            rewards.complete_punch_reward,
-            dict(
-                asset_cfg=own,
-                max_steps=40,
-                v_start_thresh=0.75,
-                retract_ratio=0.3,
-                dist_rescale=True,
-                max_dist=1.0,
-                min_dist=0.5,
-                scale=0.05,
-                penalty_shift=1.0,
             ),
         ),
     ]

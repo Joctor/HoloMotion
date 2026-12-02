@@ -94,6 +94,7 @@ def train(args, config, *, time_budget=None):
         args.output / ".runtime",
         config.seed,
         standing_reference=standing,
+        spawn_gap=float(getattr(args, "spawn_gap", 0.0) or 0.0),
     )
     try:
         demo, motions = load_amp_motions(

@@ -441,6 +441,24 @@ class OnPolicyRunner:
                         .get("fallen", torch.zeros_like(done))
                         .float()
                     ),
+                    # Read these three against the replay, not against the
+                    # previous run: 529 points, 105.1 s of contact and a
+                    # 105 ms median between hits over a 60 s round. A reward
+                    # column cannot answer "are we copying 755" because its
+                    # scale moves with the weights; 529 cannot be argued with.
+                    "points": mean_valid(
+                        self.env.metrics.get(agent, {})
+                        .get("points", torch.zeros_like(done))
+                    ),
+                    "contact": mean_valid(
+                        self.env.metrics.get(agent, {})
+                        .get("contact", torch.zeros_like(done))
+                    ),
+                    "cadence_ms": mean_valid(
+                        self.env.metrics.get(agent, {})
+                        .get("cadence", torch.zeros_like(done))
+                    )
+                    * 1000.0,
                 }
                 values.update(
                     {

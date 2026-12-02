@@ -43,6 +43,7 @@ from holoboxing.training.tasks.combat.mdp.geometry import (
 from holoboxing.training.tasks.combat.mdp.observations import (
     ActorObservationNoise,
 )
+from holoboxing.training.tasks.combat.mdp.scoring import HitScorer
 from holoboxing.training.tasks.combat.mdp.rewards import reset_punch_state
 from holomotion.src.motion_tracking.link_observation import quat_multiply_wxyz
 
@@ -156,10 +157,45 @@ class MujocoSandbagEnv:
         seed=42,
         *,
         standing_reference=None,
+        spawn_gap=0.0,
     ):
         self.device, self.num_envs = torch.device(device), worlds
         self.standing_reference = standing_reference
         self.physics = CompetitionPhysics(assets, worlds, device)
+        # Placement, not motion. The replay fights at a 0.549 m median gap and
+        # 93% of the round inside 0.4-0.6 m; the reset state shipped with the
+        # assets puts them much further apart, and no reward could buy the
+        # walk in -- 200 updates of range shaping moved the stance 1.6 cm, and
+        # a run that scored more the further apart it stood is a run that has
+        # learned to stay out of range. Translating the *reference* instead of
+        # placing the bodies was tried and asks a standing tracker to slide its
+        # root: it falls over in four updates. So the bodies are placed, and
+        # nothing else about the reset changes.
+        self.spawn_gap = float(spawn_gap)
+        self.spawn_roots = None
+        if self.spawn_gap > 0.0:
+            if not 0.30 <= self.spawn_gap <= 1.90:
+                raise ValueError(
+                    f"spawn_gap must lie in [0.30, 1.90] m; got {self.spawn_gap}"
+                )
+            base = np.asarray(self.physics.initial.qpos)
+            roots = [base[qi : qi + 3].astype(np.float64) for qi in self.physics.root_qi]
+            middle = (roots[0] + roots[1]) * 0.5
+            axis = roots[0] - middle
+            axis[2] = 0.0
+            axis /= max(float(np.linalg.norm(axis)), 1e-6)
+            self.spawn_roots = [
+                torch.tensor(
+                    middle + axis * (self.spawn_gap * 0.5),
+                    device=device,
+                    dtype=torch.float32,
+                ),
+                torch.tensor(
+                    middle - axis * (self.spawn_gap * 0.5),
+                    device=device,
+                    dtype=torch.float32,
+                ),
+            ]
         self.scene = Scene({a: Robot() for a in AGENTS})
         self.scene.env_origins = torch.zeros((worlds, 3), device=device)
         self.scene.sensors = {}
@@ -253,6 +289,10 @@ class MujocoSandbagEnv:
                     )
                 )
         self.lower = CommonLower(self, self.controllers, AGENTS)
+        # The referee's clock, one per role. Advanced once per control step in
+        # ``step`` and only read by the reward terms, so a term can never
+        # advance it a second time (they are evaluated per agent).
+        self.scorer = {a: HitScorer(worlds, device) for a in AGENTS}
         self.next_push = self.uniform((worlds, 2), 1.0, 3.0)
         self.next_contact = torch.full((worlds, 2), 0.5, device=device)
 
@@ -467,7 +507,12 @@ class MujocoSandbagEnv:
         for role, agent in enumerate(AGENTS):
             qi = self.physics.root_qi[role]
             noise = self.uniform((len(ids), 6), -1.0, 1.0) * extent
-            qpos[ids, qi : qi + 3] += noise[:, :3]
+            if self.spawn_roots is None:
+                qpos[ids, qi : qi + 3] += noise[:, :3]
+            else:
+                qpos[ids, qi : qi + 3] = (
+                    self.spawn_roots[role] + noise[:, :3]
+                )
             r, p, y = (noise[:, 3:] * 0.5).unbind(-1)
             cr, cp, cy, sr, sp, sy = (
                 r.cos(),
@@ -501,6 +546,8 @@ class MujocoSandbagEnv:
             self.controllers[agent].reset(ids)
             self.continuous_time_buffers[agent][ids] = 0
         reset_punch_state(self, ids)
+        for agent in AGENTS:
+            self.scorer[agent].reset(ids)
         self.episode_length_buf[ids] = 0
         self.fall_started[ids] = -1
         self.next_push[ids] = self.uniform((len(ids), 2), 1.0, 3.0)
@@ -583,6 +630,15 @@ class MujocoSandbagEnv:
         self.episode_length_buf += 1
         self._state()
         low, fallen = self._update_falls()
+        # One advance of the referee clock per control step, before any term
+        # reads it. ``paired_history[:, 0, role]`` is this role's two gloves
+        # against the opponent's trunk on the step just simulated, in newtons;
+        # ``step_dt`` is the window the official rule scores over (20 ms), so
+        # one step is exactly one scoring window.
+        for role, agent in enumerate(AGENTS):
+            self.scorer[agent].step(
+                self.physics.paired_history[:, 0, role], self.step_dt
+            )
         terminated = {}
         for role, agent in enumerate(AGENTS):
             buffer = self.continuous_time_buffers[agent]
@@ -605,7 +661,21 @@ class MujocoSandbagEnv:
                 (start[agent], self._amp(agent)), -1
             )
             infos[f"terminal_critic_{role}"] = self._critic(agent)
-            self.metrics[agent] = {"fallen": low[:, AGENTS.index(agent)]}
+            self.metrics[agent] = {
+                "fallen": low[:, AGENTS.index(agent)],
+                # The three numbers that can be put next to the replay
+                # directly: 529 points, 105.1 s of contact, 105 ms cadence.
+                # Without them the only visible signal is a reward term whose
+                # scale depends on weights; with them a run can be judged
+                # against the match rather than against the last run.
+                "points": self.scorer[agent].points,
+                "contact": self.scorer[agent].contact.sum(-1).float(),
+                "cadence": torch.where(
+                    self.scorer[agent].any_scored,
+                    self.scorer[agent].interval.min(-1).values,
+                    torch.zeros_like(self.scorer[agent].points),
+                ),
+            }
         invalid = self._nonfinite_worlds(
             {
                 "physics": {

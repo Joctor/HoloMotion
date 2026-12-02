@@ -390,9 +390,23 @@ def terms(
         # (``stroke_ref``/``stroke_floor``), which nothing has ever read, and
         # ``min_impact`` = the referee's own 5 N*s keeps the twitches that the
         # short-stroke ramp would otherwise reward from collecting anything.
+        #
+        # 8 -> 12, and the gate drops to 0. Run 4431-4466 settled the question
+        # the excursion price was asked: completed cycles travel 0.171-0.179 m,
+        # which *is* 755's 0.17 (0.746 -> 0.575 with the elbow at 83 deg). The
+        # excursion was never the gap. The gap is that 152 scoring events a
+        # round complete only 3-4 cycles -- the glove is welded to the plate
+        # (``press_level`` 0.918, ``fist_gap`` 0.066) and the points are coming
+        # from body sway, not from punches. So the term has to (a) count every
+        # cycle including the ones it refuses, or the column lies; (b) read
+        # speed at 1.6 m/s instead of 2.5, where the measured 1.13-1.22 has a
+        # slope instead of a plateau; (c) refuse a twitch by *shape* (0.12 m
+        # floor) rather than by an impulse gate that only 3% of cycles clear.
+        # 12 x 152 x 0.52 = 949 against the point's ~1488: still a bonus, but
+        # one big enough (64% vs the old 47% of a single term) to hold a slope.
         (
             "punch_cycle",
-            8.0,
+            12.0,
             rewards.complete_punch_reward,
             dict(
                 asset_cfg=own,
@@ -414,42 +428,40 @@ def terms(
                 impulse_share=0.75,
                 impulse_soft=0.5,
                 # Outbound speed at which a throw earns the whole payoff, and
-                # the fraction a slow push still keeps. 2.5 m/s is about the
-                # speed at which a 1.7 kg arm carries 5 N*s into a 20 ms
-                # window. The floor drops from 0.35 to 0.20 because at 0.35 it
-                # binds until 0.875 m/s -- and the whole population sits at
-                # 0.72, which is *below* the plateau, so the multiplier was
-                # paying a constant and contributing no gradient at all where
-                # it mattered. At 0.20 the slope is live from 0.5 m/s onward.
-                speed_ref=2.5,
+                # the fraction a slow push still keeps. 2.5 m/s was the speed a
+                # 1.7 kg arm needs to carry 5 N*s into a 20 ms window, and the
+                # measured peak is 4.4-4.8 (``punch_max_mps``), so the ramp was
+                # not unreachable -- but the *mean* is 1.13-1.22, and the
+                # multiplier is read off that mean. At ref 2.5 it sits at 0.46
+                # and the slope is 0.4 per m/s; at 1.6 -- 755's implied peak,
+                # 0.17 m round trip in 215 ms -- the same fist reads 0.72 and
+                # the slope is 0.63. Same physics, three times the gradient,
+                # which is what a policy needs to buy cadence rather than force
+                # (impulse is already 12 N*s against a 5 N*s gate).
+                speed_ref=1.6,
                 speed_floor=0.20,
                 # Off. The clock is the consequence; see the block above.
                 cycle_ref_steps=0,
-                # Full price at a 150 mm stroke (755's folded guard, 0.746 ->
-                # 0.575 m), nothing at 300 mm (the arm falling back to the
-                # shoulder). Both ends are the two lengths the elbow geometry
-                # already gives, not a guess at today's number; the run prints
-                # ``ego/punch_stroke`` so the next one can be set from data
-                # instead.
+                # A triangle now, not a ramp: 0.17 m (755's folded guard,
+                # 0.746 -> 0.575 m) is the target, 0.30 m is the arm falling
+                # back to the shoulder and pays nothing, and 0.12 m is a twitch
+                # beside the plate and also pays nothing. The plateau is the
+                # shape this is meant to buy; monotone-in-shortness was a price
+                # on the twitch.
                 stroke_ref=0.30,
-                stroke_floor=0.15,
-                # The referee's gate, at 2.0 rather than 5.0. A completed punch
-                # should pay only if it was hard enough to mean something, and
-                # that was the whole job of this number: close the twitch hole
-                # the stroke ramp opens (short travel is what a twitch has).
-                #
-                # 5.0 was the referee's own 20 ms threshold, and it closed the
-                # term instead of the hole. Measured ``impact_ns`` is 3.11-3.45
-                # across 4301-4470 and has never once averaged above the gate,
-                # so at 5.0 only the ~3% of events carrying ``hit_max``-sized
-                # impulses completed: ``punch_cycle`` fell 141 a round (4364)
-                # to 8.8 (4439), i.e. from 7.2% of income to 0.8%, and the
-                # ``punch_stroke`` column was left reading whatever those three
-                # events happened to be. 2.0 sits under the mean, so the term
-                # pays on the population it is meant to price while still
-                # refusing a graze; the referee's 5 N*s is already enforced by
-                # ``official_point`` and does not need a second copy here.
-                min_impact=2.0,
+                stroke_floor=0.17,
+                stroke_min=0.12,
+                # No impact gate. At 5.0 it cut the term from 141 a round to
+                # 8.8 (only ~3% of cycles carry an impulse that large); at 2.0
+                # it still only reached 14. The gate was doing the triangle's
+                # job badly -- ``stroke_min`` refuses a twitch by shape, which
+                # is the thing a twitch actually is, and the referee's 5 N*s is
+                # already enforced by ``official_point``.
+                min_impact=0.0,
+                # Count every completed cycle, not only the paid ones, so
+                # ``punch_stroke_m`` reports the population instead of the
+                # three events that cleared the gate.
+                record_all=True,
             ),
         ),
         # The referee's economics with the one variable the table was blind to.

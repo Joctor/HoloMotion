@@ -804,7 +804,9 @@ def complete_punch_reward(
     cycle_ref_steps: int = 0,
     stroke_ref: float = 0.0,
     stroke_floor: float = 0.0,
+    stroke_min: float = 0.0,
     min_impact: float = 0.0,
+    record_all: bool = False,
     # return_debug: bool = False,
     # ) -> torch.Tensor | tuple[torch.Tensor, dict]:
 ) -> torch.Tensor:
@@ -1055,7 +1057,12 @@ def complete_punch_reward(
 
         # Completion: strong enough retract (negative radial speed)
         # within the same time window, and the fist has to have arrived.
-        success_mask = (
+        # ``complete_mask`` is the cycle; ``success_mask`` is the cycle that
+        # gets paid. They differ only by the impact gate, and the distinction
+        # exists so the telemetry can count cycles the gate refuses -- without
+        # that, ``punch_stroke_m`` reads only the few events that cleared the
+        # gate and reports their excursion as if it were the population's.
+        complete_mask = (
             active_mask
             & (radial_vel < 0.0)
             & ((-radial_vel) >= retract_ratio * hand_max_pos)
@@ -1065,8 +1072,9 @@ def complete_punch_reward(
         # And, when asked, it has to have landed. Without this the stroke ramp
         # below is a reward for twitching the glove 3 cm beside the plate: a
         # short stroke is exactly what a twitch has.
+        success_mask = complete_mask
         if min_impact > 0.0:
-            success_mask = success_mask & (hand_impact >= min_impact)
+            success_mask = complete_mask & (hand_impact >= min_impact)
 
         # Depth of the throw: 0 at ``reach_max`` (the old free lunch), 1 at
         # ``reach_min`` (glove on the torso). Squared so that the arm has to
@@ -1118,12 +1126,29 @@ def complete_punch_reward(
         # around to its closest approach. Paid on the event, so the only way to
         # collect it is to complete a punch that landed; a shorter stroke is
         # worth proportionally more because it is what buys the next punch.
+        #
+        # ``stroke_min`` turns the one-sided ramp into a triangle. The ramp is
+        # monotone in shortness, and the shortest thing there is a twitch: a
+        # 3 cm vibration beside the plate scores the full price, which is the
+        # hole ``min_impact`` was printed to plug. A triangle says the target
+        # instead -- 755 holds 0.17 m (0.746 -> 0.575, the elbow at 83 deg),
+        # so below ``stroke_min`` (0.12) is noise and above ``stroke_ref``
+        # (0.30) is the arm falling back to the shoulder. Measured: run
+        # 4431-4466 completes at 0.171-0.179, i.e. already at the winner's
+        # excursion, so what is left to buy here is the *shape*, not the length.
         stroke = (hand_start - hand_closest).clamp_min(0.0)
         stroke_weight = torch.ones_like(radial_vel)
         if stroke_floor < stroke_ref:
-            stroke_weight = (
+            fall = (
                 (stroke_ref - stroke) / (stroke_ref - stroke_floor)
             ).clamp(0.0, 1.0)
+            if stroke_min > 0.0:
+                rise = (
+                    (stroke - stroke_min) / (stroke_floor - stroke_min)
+                ).clamp(0.0, 1.0)
+                stroke_weight = rise * fall
+            else:
+                stroke_weight = fall
 
         reward = torch.zeros_like(radial_vel)
         if success_mask.any():
@@ -1136,11 +1161,24 @@ def complete_punch_reward(
             )
             stroke_samples.append(stroke[success_mask].detach())
 
+        # Telemetry samples the *cycle*, not the payment. Run 4431-4470 paid
+        # 3-4 cycles a round out of 152 scoring events, and the column read
+        # whatever those three happened to be: 0.171 m against a population
+        # that is almost certainly twice that. ``record_all`` counts the
+        # cycles the gate refuses, which is the only way the next run can tell
+        # "the ramp is too soft" from "the fist already travels 17 cm".
+        if record_all and complete_mask.any():
+            extra = complete_mask & ~success_mask
+            if extra.any():
+                stroke_samples.append(stroke[extra].detach())
+
         # Timeouts: active too long without completion.
         timeout_mask = active_mask & (hand_steps > max_steps)
 
-        # Reset state for finished (success or timeout) punches.
-        reset_mask = success_mask | timeout_mask
+        # Reset state for finished (success or timeout) punches. A cycle that
+        # completed but was refused by the gate resets too: leaving it active
+        # would make it hang until the timeout and merge the next punch into it.
+        reset_mask = complete_mask | timeout_mask
         if reset_mask.any():
             hand_phase[reset_mask] = 0
             hand_steps[reset_mask] = 0

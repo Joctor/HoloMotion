@@ -435,6 +435,13 @@ class JabReference:
     EXTEND = 0.18
     HOLD = 0.04
     RETRACT = 0.34
+    # Dwell at zero, before the outbound leg. Zero for the sandbag: a punch
+    # that pauses at its own guard is a threat with a gap in it. Not zero for
+    # role 0, where zero is not the guard but the *cocked* pose and the dwell
+    # is the re-arm -- the 60-100 ms in a 227 ms cycle during which 755 is
+    # folded and loaded, which is what makes the fold a resting state instead
+    # of a crossing point.
+    LOAD = 0.0
     CYCLE = EXTEND + HOLD + RETRACT
 
     def __init__(
@@ -448,6 +455,8 @@ class JabReference:
         extend=None,
         hold=None,
         retract=None,
+        load=None,
+        armed_at_rest=False,
         dt=0.02,
     ):
         if role not in (0, 1) or type(num_envs) is not int or num_envs < 1:
@@ -464,12 +473,15 @@ class JabReference:
         self.EXTEND = float(self.EXTEND if extend is None else extend)
         self.HOLD = float(self.HOLD if hold is None else hold)
         self.RETRACT = float(self.RETRACT if retract is None else retract)
+        self.LOAD = float(self.LOAD if load is None else load)
         if min(self.EXTEND, self.HOLD, self.RETRACT) <= 0.0:
             raise ValueError(
                 f"Jab phases must be positive, got {self.EXTEND}, "
                 f"{self.HOLD}, {self.RETRACT}"
             )
-        self.CYCLE = self.EXTEND + self.HOLD + self.RETRACT
+        if self.LOAD < 0.0:
+            raise ValueError(f"Jab load dwell cannot be negative, {self.LOAD}")
+        self.CYCLE = self.LOAD + self.EXTEND + self.HOLD + self.RETRACT
         # A punch that exactly fills its slot is the intended case, not an
         # error: it is the cadence with no dwell at the guard. That case has
         # to be compared with slack, because 0.09 + 0.05 + 0.16 is
@@ -486,6 +498,18 @@ class JabReference:
             raise ValueError("Jab needs the control period it advances by")
         self.role, self.num_envs = role, num_envs
         self.period, self.reach, self.dt = float(period), float(reach), float(dt)
+        # Which end of the profile is the resting pose. ``False`` (the
+        # sandbag): zero offset means the arm is where the neutral pose put
+        # it and the punch is a forward excursion from there. ``True`` (role
+        # 0): the neutral pose *is* the plate -- ``WorldStandingReference``
+        # freezes whatever the body did at reset, and what it does is stand at
+        # the plate with a locked arm -- so a positive-only offset makes the
+        # locked arm the zero of every cycle. The policy then has no pose to
+        # return to, and the only way to load the next punch is to move the
+        # body. Signed the other way, zero is the cocked pose 0.17 m behind
+        # the plate, the elbow angle follows from that length, and the punch
+        # is a brief excursion forward instead of the home position.
+        self.armed_at_rest = bool(armed_at_rest)
         self.clock = torch.zeros(num_envs, device=device)
         # Commanded extension of the current frame, in metres, published for
         # the log. Without it "the sandbag did not punch" and "the tracker
@@ -509,17 +533,26 @@ class JabReference:
         return x * x * (3.0 - 2.0 * x)
 
     def _profile(self, u):
-        """0 at the guard, 1 at full extension, three smooth segments."""
+        """0 at the loaded pose, 1 at full extension, four smooth segments.
+
+        ``LOAD`` is a dwell at zero in front of the outbound leg. It is 0.0
+        for the sandbag, so its profile is the three legs it always was; for
+        role 0 it is the re-arm, and it is the difference between an arm that
+        passes through the guard and an arm that lives there.
+        """
+        v = (u - self.LOAD).clamp_min(0.0)
         out = torch.where(
-            u <= self.EXTEND, self._smooth(u / self.EXTEND), torch.ones_like(u)
+            v <= self.EXTEND, self._smooth(v / self.EXTEND), torch.ones_like(v)
         )
         out = torch.where(
-            u <= self.EXTEND + self.HOLD,
+            v <= self.EXTEND + self.HOLD,
             out,
-            1.0 - self._smooth((u - self.EXTEND - self.HOLD) / self.RETRACT),
+            1.0 - self._smooth((v - self.EXTEND - self.HOLD) / self.RETRACT),
         )
         return torch.where(
-            u <= self.CYCLE, out, torch.zeros_like(u)
+            v <= self.EXTEND + self.HOLD + self.RETRACT,
+            out,
+            torch.zeros_like(v),
         ).clamp(0.0, 1.0)
 
     @torch.no_grad()
@@ -544,7 +577,9 @@ class JabReference:
                 self.clock[:, None] + frames[None, :] * self.dt, self.period
             )
         )
-        amount = self.reach * profile
+        amount = self.reach * (profile - 1.0) if self.armed_at_rest else (
+            self.reach * profile
+        )
         hand = torch.remainder((self.clock / self.period).floor(), 2).long()
         for index, link in enumerate(WRISTS):
             weight = (hand == index).to(amount.dtype)

@@ -216,10 +216,11 @@ class MujocoSandbagEnv:
         opponent_jab_period=0.0,
         opponent_jab_reach=0.26,
         self_jab_period=0.0,
-        self_jab_reach=0.20,
-        self_jab_extend=0.09,
-        self_jab_hold=0.05,
-        self_jab_retract=0.16,
+        self_jab_reach=0.17,
+        self_jab_extend=0.05,
+        self_jab_hold=0.10,
+        self_jab_retract=0.09,
+        self_jab_load=0.06,
         spawn_gap=0.0,
         gap_wall=0.0,
         gap_wall_start=None,
@@ -308,10 +309,17 @@ class MujocoSandbagEnv:
         # folded, and 4301-4470 showed the reward cannot buy that: six
         # repricings, ceiling still 202 points, elbow 0.010 -> 0.007. A price
         # is a bid the policy may decline; a reference row is a target it has
-        # to track. The reach is what puts the guard beside the plate -- 0.20
-        # is the measured guard-to-plate distance at the 0.647 m station --
-        # and the three phase lengths are 755's proportions rather than the
-        # sandbag's, whose 0.34 s recovery is longer than its whole cycle.
+        # to track. The reach is the arm's own shortening between the two
+        # angles the winner uses -- sqrt(0.28^2 + 0.47^2 + 2*0.28*0.47*cos t)
+        # is 0.739 m at 20 deg and 0.575 m at 83 deg -- so 0.17 m of travel
+        # is what the elbow, and only the elbow, can produce.
+        #
+        # ``armed_at_rest=True`` puts that 0.17 m *behind* the pose the
+        # standing reference froze, not in front of it. Run 4241 had the
+        # positive-only version and lost the fold it inherited (0.268 ->
+        # 0.043 in 25 updates) while the station drifted 0.648 -> 0.778: with
+        # zero offset meaning "locked arm at the plate", the cycle had no
+        # cocked pose to return to, so every punch was a body reset.
         self.self_jab = (
             JabReference(
                 worlds,
@@ -322,6 +330,8 @@ class MujocoSandbagEnv:
                 extend=self_jab_extend,
                 hold=self_jab_hold,
                 retract=self_jab_retract,
+                load=self_jab_load,
+                armed_at_rest=True,
             )
             if self_jab_period > 0.0
             else None

@@ -409,37 +409,66 @@ def main(argv=None):
     parser.add_argument(
         "--self-jab-reach",
         type=float,
-        default=0.20,
+        default=0.17,
         help=(
-            "metres the glove travels forward from the guard at full "
-            "extension. 0.20 is the measured guard-to-plate distance at the "
-            "0.647 m station, so the fist arrives exactly at the plate and "
-            "does not push through it -- the sandbag's 0.26 is set for its own "
-            "0.83 m gap and would drive our glove 6 cm into a torso."
+            "metres the glove travels between the cocked pose and full "
+            "extension. 0.17 is not a station measurement, it is the arm's "
+            "own shortening: sqrt(0.28^2 + 0.47^2 + 2*0.28*0.47*cos t) is "
+            "0.739 m at 20 deg and 0.575 m at 83 deg, so a 0.17 m excursion "
+            "out of a folded guard is exactly the elbow going from the "
+            "winner's fold to the winner's extension. The offset is signed "
+            "because the standing reference freezes the pose the body held at "
+            "reset -- arms at the plate, elbow locked -- and a forward-only "
+            "offset would call that locked arm the zero of every cycle. "
+            "Negative puts zero at the cocked pose instead, and then the only "
+            "way to track it is to bend the elbow."
         ),
     )
     parser.add_argument(
         "--self-jab-extend",
         type=float,
-        default=0.09,
+        default=0.05,
         help=(
-            "seconds of the outbound leg. With --self-jab-hold 0.05 and "
-            "--self-jab-retract 0.16 this is a 0.30 s punch, which is 755's "
-            "227 ms scaled to what 50 Hz can resolve (a 0.07 s extension is "
-            "3.5 control steps). The sum must fit inside the period; a "
-            "period longer than the sum is a guard dwell, which is the exact "
-            "thing being removed."
+            "seconds of the outbound leg. With --self-jab-load 0.06, "
+            "--self-jab-hold 0.10 and --self-jab-retract 0.09 this is a "
+            "0.30 s cycle, which is 755's 227 ms scaled to what 50 Hz can "
+            "resolve: 0.227 s is 11.35 steps and a 3-step extension is below "
+            "what the tracker can follow, so the mechanism is copied but not "
+            "the clock. The four legs must fit inside the period."
         ),
     )
-    parser.add_argument("--self-jab-hold", type=float, default=0.05)
+    parser.add_argument(
+        "--self-jab-hold",
+        type=float,
+        default=0.10,
+        help=(
+            "seconds at full extension. This is where ``contact_frac`` comes "
+            "from and it is the one phase 755 spends 44 percent of its cycle "
+            "in (t_c 100 ms of T 227 ms). Ours was 0.05 of 0.30, i.e. 17 "
+            "percent."
+        ),
+    )
     parser.add_argument(
         "--self-jab-retract",
         type=float,
-        default=0.16,
+        default=0.09,
         help=(
             "seconds of the recovery leg. The sandbag's is 0.34 -- longer "
             "than 755's entire cycle -- and it is the leg that decides the "
             "cadence, because a hand that is still coming back cannot punch."
+        ),
+    )
+    parser.add_argument(
+        "--self-jab-load",
+        type=float,
+        default=0.06,
+        help=(
+            "seconds parked at the cocked pose before the outbound leg. This "
+            "is the re-arm: it makes the fold a resting state rather than a "
+            "crossing point, which is what 755's 0.83 mean elbow says its "
+            "cycle is. Set 0.0 to make the arm pass through the guard "
+            "without stopping, which is what run 4241 did and why the fold it "
+            "inherited (0.268) decayed to 0.043 in 25 updates."
         ),
     )
     parser.add_argument(
@@ -801,7 +830,12 @@ def main(argv=None):
             "opponent's standing pelvis height, and 0.30 is the fall line"
         )
     if args.self_jab_period:
-        cycle = args.self_jab_extend + args.self_jab_hold + args.self_jab_retract
+        cycle = (
+            args.self_jab_load
+            + args.self_jab_extend
+            + args.self_jab_hold
+            + args.self_jab_retract
+        )
         # The sandbag's [0.56, 5.0] window is not the question here. That one
         # is a floor on how often a knife can be waved at the policy; this one
         # is a floor on what a 0.02 s control loop can resolve. A 0.227 s
@@ -817,21 +851,20 @@ def main(argv=None):
             )
         if cycle > args.self_jab_period + 1e-6:
             parser.error(
-                f"--self-jab-extend + --self-jab-hold + --self-jab-retract is "
-                f"{cycle:.3f} s, longer than --self-jab-period "
-                f"{args.self_jab_period:.3f} s: the arm would be asked to "
-                "start the next punch before finishing this one, and the "
-                "profile would never touch zero (a permanently extended arm, "
-                "i.e. a push). A sum that fills the period exactly is fine -- "
-                "that is the no-dwell cadence this flag exists for -- so cut "
-                "a leg or raise the period by whatever the sum is over"
+                f"--self-jab-load + --self-jab-extend + --self-jab-hold + "
+                f"--self-jab-retract is {cycle:.3f} s, longer than "
+                f"--self-jab-period {args.self_jab_period:.3f} s: the arm "
+                "would be asked to start the next punch before finishing this "
+                "one. A sum that fills the period exactly is fine -- the "
+                "load dwell is explicit, so there is nothing to reserve -- "
+                "so cut a leg or raise the period by whatever the sum is over"
             )
         if not 0.05 <= args.self_jab_reach <= 0.35:
             parser.error(
-                "--self-jab-reach must lie in [0.05, 0.35] m; 0.20 is the "
-                "guard-to-plate distance at the 0.647 m station, and past "
-                "0.35 the fist is past the plate at every station this policy "
-                "can hold, which is a push the referee pays for"
+                "--self-jab-reach must lie in [0.05, 0.35] m; 0.17 is the "
+                "arm's shortening between 20 and 83 deg, and past 0.35 the "
+                "cocked pose is behind the shoulder, which no elbow can reach "
+                "without the body moving with it"
             )
         if args.training_mode != "standing":
             parser.error(

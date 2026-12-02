@@ -138,12 +138,13 @@ def train(args, config, *, time_budget=None):
             getattr(args, "opponent_jab_reach", 0.26) or 0.26
         ),
         self_jab_period=float(getattr(args, "self_jab_period", 0.0) or 0.0),
-        self_jab_reach=float(getattr(args, "self_jab_reach", 0.20) or 0.20),
-        self_jab_extend=float(getattr(args, "self_jab_extend", 0.09) or 0.09),
-        self_jab_hold=float(getattr(args, "self_jab_hold", 0.05) or 0.05),
+        self_jab_reach=float(getattr(args, "self_jab_reach", 0.17) or 0.17),
+        self_jab_extend=float(getattr(args, "self_jab_extend", 0.05) or 0.05),
+        self_jab_hold=float(getattr(args, "self_jab_hold", 0.10) or 0.10),
         self_jab_retract=float(
-            getattr(args, "self_jab_retract", 0.16) or 0.16
+            getattr(args, "self_jab_retract", 0.09) or 0.09
         ),
+        self_jab_load=float(getattr(args, "self_jab_load", 0.06) or 0.0),
         spawn_gap=float(getattr(args, "spawn_gap", 0.0) or 0.0),
         gap_wall=float(getattr(args, "gap_wall", 0.0) or 0.0),
         gap_wall_start=getattr(args, "gap_wall_start", None),

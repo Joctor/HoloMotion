@@ -7,7 +7,6 @@ from holoboxing.evaluation.runtime.fall_rules import (
     FALL_HEIGHT_M,
 )
 from holoboxing.training.envs.entities import SceneEntityCfg
-from holoboxing.training.tasks.combat.config.sandbag import AGENTS
 from holoboxing.training.tasks.combat.mdp.geometry import (
     quat_apply_wxyz as quat_apply,
     quat_conjugate_wxyz,
@@ -1243,62 +1242,3 @@ def fall_penalty(
     height = (ego.data.body_pos_w[:, ids, 2] - floor).amin(-1)
     span = max(safe_m - FALL_HEIGHT_M, 1e-6)
     return ((safe_m - height).clamp_min(0.0) / span).pow(2)
-
-
-def upright_reward(
-    env,
-    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-    zero_m: float = 0.45,
-    full_m: float = 0.66,
-) -> torch.Tensor:
-    """The mirror of ``fall_penalty``: pay for the height it charges for.
-
-    1.0 at the winner's own pelvis height (0.657 m), 0 at 0.45 m where the fall
-    ramp starts.  Same body set, same floor, so the two terms cannot disagree
-    about where the body is -- one prices being below the line, the other pays
-    for being above it.
-
-    This is the one positive term that is *not* gated on contact, and the
-    exception is deliberate.  A penalty is a floor, not a posture: it can only
-    say "not here", and where it says nothing (0.45 m and up) the body has no
-    reason to hold itself up at all.  Without this term the run of 2026-12-03
-    sank from 0.735 m to 0.558 m in nine updates with nothing pushing back,
-    while the table's contact income was 0.001 per step -- four orders of
-    magnitude below the fall ramp's variance, so no advantage could ever see
-    it.
-
-    The size is the argument against farming it: 0.02 per step at weight 1.0
-    is 60 per round, against the 500 a 755 round collects.  It is a living
-    only for a fighter that has given up fighting, and ``contact_keep`` alone
-    (0.04 per step with both hands) already pays twice as much for touching.
-    """
-    ego = env.scene[asset_cfg.name]
-    floor = env.physics.floor_height
-    ids = [ego.body_names.index(n) for n in FALL_BODY_NAMES]
-    height = (ego.data.body_pos_w[:, ids, 2] - floor).amin(-1)
-    span = max(full_m - zero_m, 1e-6)
-    return ((height - zero_m) / span).clamp(0.0, 1.0)
-
-
-def ko_penalty(
-    env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
-) -> torch.Tensor:
-    """One payment, on the step the KO is confirmed -- not one per step.
-
-    ``fall_penalty`` is the warning; this is the bill.  They have to be priced
-    apart because a per-step charge and a terminal charge are different
-    signals.  Charging the whole thing per step put a 5000:1 dynamic range
-    inside a single episode (measured: -5.23 per step against +0.0009 of
-    contact income), and once the ratio reaches that, the critic fits the
-    penalty and nothing else: value loss went 0.62 -> 397 while the policy
-    walked from 0.69 m to 1.23 m of gap, i.e. it stopped learning the task and
-    drifted back to its prior.
-
-    ``confirmed_fall`` already terminates the episode on this step, so this
-    fires exactly once per knockout and the critic can represent it as a
-    terminal value instead of chasing it through every rollout step.
-    """
-    role = AGENTS.index(asset_cfg.name)
-    return env.confirmed_fall[:, role].to(
-        env.scene[asset_cfg.name].data.root_pos_w.dtype
-    )

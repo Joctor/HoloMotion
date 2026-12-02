@@ -1108,33 +1108,43 @@ def cadence_reward(
     target_s: float = 0.105,
     sigma_s: float = 0.045,
 ) -> torch.Tensor:
-    """Pay for re-firing on the winner's clock, per hand, on the step it lands.
+    """Pay for re-firing on the winner's clock, *either hand*, on the hit.
 
     This is the one term with no ancestor in the old table, and it is the whole
     difference between a glove parked on the plate and a glove that keeps
     hitting it. ``press`` prices force and duration; it cannot tell a 105 ms
     re-fire from a hand that never moved, because both hold the same 5 N*s.
 
-    The target is the replay's own median (105 ms, p10 90 / p90 130). At 50 Hz
-    that is 5.25 control steps, so the achievable values are 0.10 s and 0.12 s;
-    ``sigma`` 45 ms is wide enough that both read as "on the clock" and a
-    210 ms single-hand rhythm does not (it lands at 1.2 sigma, ~24%).
+    It reads the **pair** clock (``pair_interval``), not the per-hand one, and
+    that is a correctness fix rather than a preference. The replay's 105 ms is
+    the gap between consecutive hits by any hand -- 269 left against 260 right
+    over 60 s is a fighter alternating gloves, not a single glove firing at
+    9.6 Hz. The referee blocks *each hand* for 200 ms, so a per-hand rule can
+    never go below 0.20 s: with the 45 ms window the best a single glove can
+    read is exp(-4.5) = 1%, and four runs logged 0.0000 per step -- the term
+    has never paid once. Read on the pair instead, 105 ms is reachable, and
+    the only way to reach it is to alternate, because the hand that just
+    scored is locked for ten steps. That makes this term the alternation
+    dimension: it pays for the piston, and it cannot be farmed by one glove.
 
-    Paid only on a hit, and only once: a fighter that lands nothing earns
-    nothing here, and a fighter that lands a burst earns per hit, which is
-    exactly how the referee pays.
+    At 50 Hz the achievable values around 105 ms are 0.10 s and 0.12 s; both
+    read 0.99 and 0.90 inside a 45 ms window, so the target is a band rather
+    than a point. A 210 ms same-hand rhythm reads 0.024 -- close to nothing,
+    which is correct: that rhythm throws away half the referee's rate.
+
+    Paid only on a hit, and only once. A fighter that lands nothing earns
+    nothing here, so this is a multiplier on the scoring event, not a salary.
     """
     scorer = _scorer(env, asset_cfg.name)
-    error = (scorer.interval - target_s) / max(sigma_s, 1e-6)
+    error = (scorer.pair_interval - target_s) / max(sigma_s, 1e-6)
     shape = torch.exp(-error * error)
-    # ``landed``, not ``scored``: a hand's first score of the round reads
-    # interval 0 s, which is the best possible cadence. Gating on ``scored``
-    # paid exp(-5.4) = 0.4% for it -- small, but it also meant the whole term
-    # was being read off first hits, so the log said 20 ms when the truth was
-    # "no hand has re-fired yet".
+    # ``pair_landed``, not ``any_scored``: the fighter's first score of the
+    # round reads interval 0 s, which would be scored as the best possible
+    # cadence. Gating on the first hit is what made the old column report
+    # 20 ms while no hand had re-fired yet.
     return torch.where(
-        scorer.landed, shape, torch.zeros_like(shape)
-    ).sum(-1)
+        scorer.pair_landed, shape, torch.zeros_like(shape)
+    )
 
 
 def contact_keep_reward(
@@ -1197,16 +1207,35 @@ def strike_speed_reward(
     and needs a second to come back. The old table's ``punch_mps`` ceiling
     reward pointed the wrong way -- at a fast single shot.
 
+    Speed is only half of "push, do not swing", so the term is split in two:
+    **how fast**, and **which way**. ``share`` is cos^2 between the glove's
+    motion relative to the trunk and the trunk-to-opponent axis, clamped at 0,
+    i.e. the fraction of that motion that travels into the other fighter. A
+    glove dragging sideways across the plate at exactly 0.77 m/s now reads 0
+    here, and a 0.35 m/s glove driving straight in reads 0.24 -- the direction
+    is a separate dimension, and multiplying it in costs no new price.
+
     Relative to the ego trunk, so walking forward is not a punch. Measured on
     contact steps only; a glove in the air is priced by nothing here.
     """
-    ego, _, fists, trunk, _ = _fist_and_trunk(env, asset_cfg.name)
+    ego, other, fists, trunk, opp_trunk = _fist_and_trunk(env, asset_cfg.name)
     fist_v = ego.data.body_vel_w[:, fists, :3]
     trunk_v = ego.data.body_vel_w[:, trunk, :3].unsqueeze(-2)
-    speed = (fist_v - trunk_v).norm(dim=-1)
+    rel_v = fist_v - trunk_v
+    speed = rel_v.norm(dim=-1)
     error = (speed - target_mps) / max(sigma_mps, 1e-6)
     shape = torch.exp(-error * error)
-    return (shape * _scorer(env, asset_cfg.name).contact).sum(-1)
+
+    axis = (
+        other.data.body_pos_w[:, opp_trunk, :2]
+        - ego.data.body_pos_w[:, trunk, :2]
+    )
+    axis = axis / axis.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+    along = (rel_v[:, :, :2] * axis.unsqueeze(-2)).sum(-1)
+    share = (along / speed.clamp_min(1e-6)).clamp_min(0.0).pow(2)
+    return (
+        shape * share * _scorer(env, asset_cfg.name).contact
+    ).sum(-1)
 
 
 def two_hands_reward(

@@ -83,6 +83,20 @@ class HitScorer:
         # scored as a perfect cadence by mistake.
         self.landed = torch.zeros(worlds, 2, dtype=torch.bool, device=device)
 
+        # ---- the pair clock ------------------------------------------------
+        # The 105 ms in the replay is *between hits*, either hand, so it is a
+        # property of the fighter and not of a glove. Tracking it per hand
+        # makes the target unreachable by construction: the referee blocks a
+        # hand for 200 ms, so the fastest single glove can re-fire is 0.20 s,
+        # and a 0.105 s window over 0.20 s reads exp(-4.5) = 1%. The pair
+        # clock instead measures the alternation, which is the thing that
+        # actually produces 105 ms in the replay (269 left / 260 right) and
+        # which a per-hand rule cannot see at all.
+        self.pair_since = torch.full((worlds,), self.COLD, dtype=torch.long, device=device)
+        self.pair_interval = torch.zeros(worlds, device=device)
+        self.pair_landed = torch.zeros(worlds, dtype=torch.bool, device=device)
+        self.pair_first = torch.ones(worlds, dtype=torch.bool, device=device)
+
     # ------------------------------------------------------------------ state
     def reset(self, ids=None):
         if ids is None:
@@ -97,6 +111,10 @@ class HitScorer:
         self.interval[ids] = 0.0
         self.first_hit[ids] = True
         self.landed[ids] = False
+        self.pair_since[ids] = self.COLD
+        self.pair_interval[ids] = 0.0
+        self.pair_landed[ids] = False
+        self.pair_first[ids] = True
 
     def step(self, force, dt: float):
         """Advance one control step. ``force`` is ``[worlds, 2, 3]`` in newtons.
@@ -117,11 +135,10 @@ class HitScorer:
         self.points += scored.sum(-1).to(self.points.dtype)
         self.hand_hits += scored.to(self.hand_hits.dtype)
 
-        # Cadence is measured on the hand that just landed, so a fighter that
-        # alternates hands gets a 105 ms reading rather than 210 ms.
-        # ``since_hit`` still holds the value from *before* this step, so the
-        # interval is ``since_hit + 1`` steps: two hits five steps apart read
-        # 0.10 s, not 0.08 s.
+        # Per-hand clock: kept as a diagnostic (``interval``), not as the
+        # cadence the reward reads. ``since_hit`` still holds the value from
+        # *before* this step, so the interval is ``since_hit + 1`` steps: two
+        # hits five steps apart read 0.10 s, not 0.08 s.
         elapsed = (self.since_hit + 1).to(impulse.dtype) * dt
         landed = scored & ~self.first_hit
         self.landed = landed
@@ -137,6 +154,20 @@ class HitScorer:
             torch.full_like(self.cooldown, self.cooldown_steps),
             (self.cooldown - 1).clamp_min(0),
         )
+
+        # Pair clock: same arithmetic, collapsed over the two hands.
+        pair_elapsed = (self.pair_since + 1).to(impulse.dtype) * dt
+        any_scored = scored.any(-1)
+        self.pair_landed = any_scored & ~self.pair_first
+        self.pair_interval = torch.where(
+            self.pair_landed, pair_elapsed, self.pair_interval
+        )
+        self.pair_since = torch.where(
+            any_scored,
+            torch.zeros_like(self.pair_since),
+            (self.pair_since + 1).clamp_max(self.COLD),
+        )
+        self.pair_first = self.pair_first & ~any_scored
         return self
 
     # --------------------------------------------------------------- readouts

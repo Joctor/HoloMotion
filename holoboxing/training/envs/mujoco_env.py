@@ -707,19 +707,14 @@ class MujocoSandbagEnv:
                 # against the match rather than against the last run.
                 "points": self.scorer[agent].points.clone(),
                 "contact": self.scorer[agent].contact.sum(-1).float(),
-                # Only a re-fire has a cadence: a hand's first score reads
-                # interval 0 s, which dragged this column to 20 ms while no
-                # hand had actually repeated. 0 now means "no re-fire yet".
+                # Interval between consecutive hits by *either* hand, i.e. the
+                # 105 ms the replay actually reports. 0 until the fighter has
+                # landed twice, so the column means "no re-fire yet" rather
+                # than reading a first hit as a perfect 20 ms cadence.
                 "cadence": torch.where(
-                    self.scorer[agent].landed.any(-1),
-                    torch.where(
-                        self.scorer[agent].landed,
-                        self.scorer[agent].interval,
-                        torch.full_like(
-                            self.scorer[agent].interval, float(HitScorer.COLD)
-                        ),
-                    ).min(-1).values,
-                    torch.zeros_like(self.scorer[agent].points),
+                    self.scorer[agent].pair_first,
+                    torch.zeros_like(self.scorer[agent].pair_interval),
+                    self.scorer[agent].pair_interval,
                 ),
             }
         invalid = self._nonfinite_worlds(

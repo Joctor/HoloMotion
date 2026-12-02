@@ -91,13 +91,30 @@ def terms(agent):
         ),
         (
             "cadence",
+            # 0.105 / 45 ms is the replay's own number and it is kept; what
+            # changed is the clock it reads. Per hand the referee's 200 ms
+            # cooldown puts a floor of 0.20 s under the measurement, so the
+            # target sat 2.1 sigma outside its own reachable set and four runs
+            # logged 0.0000 per step. On the pair clock 105 ms is reachable,
+            # and the only way to reach it is to alternate hands. See
+            # cadence_reward.
             3.0,
             rewards.cadence_reward,
             dict(asset_cfg=own, target_s=0.105, sigma_s=0.045),
         ),
         (
             "contact_keep",
-            1.0,
+            # Duration is the gap that matters: 755 holds both gloves on the
+            # plate 88% of the round (contact 1.75 of 2 hands), this run holds
+            # them 12% (0.248). At weight 1 it paid 0.005 per step while a
+            # posture that touches nothing paid 0.0196 -- the table was buying
+            # a stance, not contact. With ``upright`` gone this is the only
+            # counter that pays for being on the bag at all, so its number sets
+            # the exchange rate between a contact-second and the style channel:
+            # 6 makes one hand-second 0.06/step, and 755's 1.75 hands reads
+            # 0.105/step against style's 0.037 -- the first time the task table
+            # is the majority signal.
+            6.0,
             rewards.contact_keep_reward,
             dict(asset_cfg=own),
         ),
@@ -127,19 +144,23 @@ def terms(agent):
             rewards.two_hands_reward,
             dict(asset_cfg=own),
         ),
-        # ---- safety floor: penalties only, no income -------------------
-        (
-            "upright",
-            # The one positive term not gated on contact. A penalty says "not
-            # here" and nothing else, so from 0.45 m up the body had no reason
-            # to hold itself up; the 2026-12-03 run sank 0.735 -> 0.558 m in
-            # nine updates with nothing pushing back. 0.02 per step is 60 a
-            # round against the 500 a 755 round collects: enough to stand, not
-            # enough to retire on. See upright_reward.
-            1.0,
-            rewards.upright_reward,
-            dict(asset_cfg=own, zero_m=0.45, full_m=0.66),
-        ),
+        # ---- no income without contact ---------------------------------
+        # ``upright`` used to sit here: +1.0 for pelvis/torso above 0.45 m, and
+        # it did its job when it was the only thing pushing back against the
+        # collapse (nine updates of fallen 0.000, upright steady at 0.688). But
+        # it was the one positive term not gated on contact, and by the next
+        # run it was the largest in the table: 0.0196 of 0.0408 gross, 48%, for
+        # a posture that touches nothing -- four times what staying on the bag
+        # paid (contact_keep 0.0050). That ratio is the whole explanation for
+        # 12% contact: the table was buying a stance, and a stance is the one
+        # thing the fighter can do without ever reaching the opponent.
+        #
+        # It is removed rather than re-priced. Standing is not a behaviour to
+        # buy, it is a precondition for the behaviour that pays: fallen ends the
+        # round via ``fall_penalty``/``ko_penalty`` and takes every uncollected
+        # point with it. With this row gone every positive term in the table
+        # requires contact, so there is one economy instead of two and no
+        # exchange rate to tune. See docs/metrics-and-rewards.md.
         (
             "fall_penalty",
             # -20 per second is -0.4 per step on the ramp: the warning, not the

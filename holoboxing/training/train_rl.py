@@ -815,14 +815,16 @@ def main(argv=None):
                 "policy, sets the cadence; above 1 s the arm has stopped "
                 "being a metronome and the reward already covers it"
             )
-        if cycle > args.self_jab_period:
+        if cycle > args.self_jab_period + 1e-6:
             parser.error(
                 f"--self-jab-extend + --self-jab-hold + --self-jab-retract is "
-                f"{cycle:.2f} s, longer than --self-jab-period "
-                f"{args.self_jab_period:.2f} s: the arm would be asked to "
+                f"{cycle:.3f} s, longer than --self-jab-period "
+                f"{args.self_jab_period:.3f} s: the arm would be asked to "
                 "start the next punch before finishing this one, and the "
                 "profile would never touch zero (a permanently extended arm, "
-                "i.e. a push)"
+                "i.e. a push). A sum that fills the period exactly is fine -- "
+                "that is the no-dwell cadence this flag exists for -- so cut "
+                "a leg or raise the period by whatever the sum is over"
             )
         if not 0.05 <= args.self_jab_reach <= 0.35:
             parser.error(

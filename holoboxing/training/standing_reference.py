@@ -25,6 +25,11 @@ WRISTS = tuple(
     for index, name in enumerate(INPUT_LINK_NAMES)
     if name.endswith("wrist_yaw_link")
 )
+# Slack for comparing sums of second-long floats. A three-leg punch is added
+# up from ``--self-jab-*`` values and compared against a period that was typed
+# by hand, so equality arrives as 0.30000000000000004 vs 0.30. One microsecond
+# is far below the 20 ms control step and far above the noise.
+_TIME_EPS = 1e-6
 
 
 class WorldStandingReference:
@@ -465,7 +470,12 @@ class JabReference:
                 f"{self.HOLD}, {self.RETRACT}"
             )
         self.CYCLE = self.EXTEND + self.HOLD + self.RETRACT
-        if not period >= self.CYCLE:
+        # A punch that exactly fills its slot is the intended case, not an
+        # error: it is the cadence with no dwell at the guard. That case has
+        # to be compared with slack, because 0.09 + 0.05 + 0.16 is
+        # 0.30000000000000004 in binary -- an exact fit reads as an overflow
+        # and the run dies on the one configuration the flag was built for.
+        if period < self.CYCLE - _TIME_EPS:
             raise ValueError(
                 f"Jab period {period} s cannot fit a {self.CYCLE} s punch; "
                 "below that the arm never returns to the guard"

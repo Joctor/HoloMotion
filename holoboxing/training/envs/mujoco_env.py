@@ -111,6 +111,21 @@ POSTURE_KNEE = (
     JOINT_NAMES.index("right_knee_joint"),
 )
 POSTURE_WAIST_PITCH = JOINT_NAMES.index("waist_pitch_joint")
+# The whole pelvis-to-shoulder chain: three waist joints, in JOINT_NAMES order.
+# The 225D standing reference pins the pelvis and the two wrists but has no
+# row for the torso, so these three are the only free degrees of freedom
+# between a fixed pelvis and a moving wrist. A torso pitch of 28 deg moves
+# the shoulder 0.19 m -- more than the 0.17 m a jab asks for -- which is why
+# the elbow never had to fold. Holding these three at their reset angles
+# leaves the arm as the only way to close a wrist-target error.
+WAIST_LOCK = tuple(
+    JOINT_NAMES.index(name)
+    for name in (
+        "waist_yaw_joint",
+        "waist_roll_joint",
+        "waist_pitch_joint",
+    )
+)
 # Neutral stance is hip_pitch -0.312 rad / knee 0.669 rad (see NOMINAL), so a
 # learned ``hip_pitch`` rising toward 0 with ``knee`` falling toward 0 is the
 # fighter standing up relative to the pose it started from.
@@ -221,6 +236,7 @@ class MujocoSandbagEnv:
         self_jab_hold=0.10,
         self_jab_retract=0.09,
         self_jab_load=0.06,
+        self_jab_waist_lock=False,
         spawn_gap=0.0,
         gap_wall=0.0,
         gap_wall_start=None,
@@ -334,6 +350,18 @@ class MujocoSandbagEnv:
                 armed_at_rest=True,
             )
             if self_jab_period > 0.0
+            else None
+        )
+        # Hold the pelvis-to-shoulder chain still so the jab reference cannot
+        # be paid for by a torso lean. Three joints, snapshotted once per
+        # episode in ``_reset`` and written over the lower controller's joint
+        # target on every step. This is a constraint, not a price: it does not
+        # matter how much the reward would rather lean, the lean is not
+        # available. Off by default so archived runs are bit-identical.
+        self.waist_lock_on = bool(self_jab_waist_lock) and self.self_jab is not None
+        self.waist_lock = (
+            torch.zeros((worlds, len(WAIST_LOCK)), device=self.device)
+            if self.waist_lock_on
             else None
         )
         # Start the round at the distance the round is actually fought at.
@@ -1047,6 +1075,15 @@ class MujocoSandbagEnv:
             qpos[ids[:, None], self.physics.qi[role]] = joints.clamp(
                 limits[..., 0], limits[..., 1]
             )
+            if self.waist_lock_on and role == 0:
+                # Snapshot after the spawn jitter and the soft-limit clamp, so
+                # the held angles are exactly the ones the new episode starts
+                # from. Reading them before the write would hold the previous
+                # episode's posture on every reset.
+                held = qpos[
+                    ids[:, None], self.physics.qi[role][list(WAIST_LOCK)]
+                ]
+                self.waist_lock[ids] = held.detach()
             self.action_managers[agent].action[ids] = 0
             self.action_managers[agent].prev_action[ids] = 0
             self.controllers[agent].reset(ids)
@@ -1435,6 +1472,27 @@ class MujocoSandbagEnv:
             self.push_floor + (1.0 - self.push_floor) * fraction
         )
 
+    def _hold_waist(self, joint_actions, outputs):
+        """Overwrite the lower controller's three waist targets on role 0.
+
+        Both the physical joint target and the normalized action seen by the
+        action manager have to be rewritten. Changing only the former makes
+        the tree track a frozen waist while the manager keeps reporting the
+        controller's leaning action, which would feed the next observation a
+        posture the robot was never allowed to take.
+        """
+        agent = AGENTS[0]
+        term = self.action_managers[agent].get_term("joint_pos")
+        target = outputs["joint_target"][agent].clone()
+        target[:, list(WAIST_LOCK)] = self.waist_lock
+        outputs["joint_target"][agent] = target
+        normalized = joint_actions[agent].clone()
+        normalized[:, list(WAIST_LOCK)] = (
+            (self.waist_lock - term._offset[:, list(WAIST_LOCK)])
+            / term._scale[list(WAIST_LOCK)]
+        )
+        joint_actions[agent] = normalized
+
     def step(self, actions):
         physical = torch.stack([actions[a] for a in AGENTS], 1).flatten(0, 1)
         start = {a: self._amp(a) for a in AGENTS}
@@ -1444,6 +1502,8 @@ class MujocoSandbagEnv:
             reference_override=self.reference_overrides or None,
         )
         require_finite((joint_actions, outputs), "lower controller output")
+        if self.waist_lock_on:
+            self._hold_waist(joint_actions, outputs)
         for role, agent in enumerate(AGENTS):
             manager = self.action_managers[agent]
             manager.prev_action.copy_(manager.action)
@@ -1669,6 +1729,26 @@ class MujocoSandbagEnv:
                 # which is the geometry of being hit rather than the average
                 # geometry of the round.
                 **posture,
+                # How far the three waist joints actually are from the angles
+                # held at reset, in radians. The locked *target* can be exact
+                # while a loaded PD still gives way, so this is the column that
+                # says whether the constraint reached the body. Zero on role 1
+                # and on every run without --self-jab-waist-lock; 0.000 means
+                # "off" there, not "working".
+                "waist_lock_err": (
+                    (
+                        self.scene[agent].data.joint_pos[
+                            :, list(WAIST_LOCK)
+                        ]
+                        - self.waist_lock
+                    )
+                    .abs()
+                    .mean(-1)
+                    if self.waist_lock_on and index == 0
+                    else torch.zeros(
+                        self.num_envs, device=self.device, dtype=gap.dtype
+                    )
+                ),
                 # Capture-point offset, m. Logged rather than priced for now:
                 # the dead zone has to be set from the distribution this
                 # policy actually produces, and the three previous attempts at

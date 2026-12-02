@@ -948,6 +948,14 @@ class OnPolicyRunner:
                     # was bought at the waist (free, keeps the ankles) or at
                     # the pelvis (spends the push-off the recovery needs).
                     "waist_pitch": mean_valid(metrics.get("waist_pitch", empty)),
+                    # With --self-jab-waist-lock this is the distance from the
+                    # angles held at reset, in radians. It reads ~0 when the
+                    # constraint reaches the body and stays large when a
+                    # loaded PD gives way -- the locked target alone cannot
+                    # tell the two apart. Zero on runs without the flag.
+                    "waist_lock_err_rad": mean_valid(
+                        metrics.get("waist_lock_err", empty)
+                    ),
                     # Signed sideways lean, and the reason it matters: the
                     # reward's ``com_support`` charges an isotropic 0.22 m
                     # radius, but a boxer's base is long front to back and

@@ -145,6 +145,9 @@ def train(args, config, *, time_budget=None):
             getattr(args, "self_jab_retract", 0.09) or 0.09
         ),
         self_jab_load=float(getattr(args, "self_jab_load", 0.06) or 0.0),
+        self_jab_waist_lock=bool(
+            getattr(args, "self_jab_waist_lock", False)
+        ),
         spawn_gap=float(getattr(args, "spawn_gap", 0.0) or 0.0),
         gap_wall=float(getattr(args, "gap_wall", 0.0) or 0.0),
         gap_wall_start=getattr(args, "gap_wall_start", None),

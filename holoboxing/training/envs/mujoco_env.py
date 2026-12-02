@@ -631,14 +631,26 @@ class MujocoSandbagEnv:
         self._state()
         low, fallen = self._update_falls()
         # One advance of the referee clock per control step, before any term
-        # reads it. ``paired_history[:, 0, role]`` is this role's two gloves
-        # against the opponent's trunk on the step just simulated, in newtons;
-        # ``step_dt`` is the window the official rule scores over (20 ms), so
-        # one step is exactly one scoring window.
+        # reads it.
+        #
+        # The slot index is the *torso's* role, not the fist's: ``slots`` is
+        # built as ``slots[torso_of_p1, wrist_of_p2] = 0`` and
+        # ``slots[torso_of_p2, wrist_of_p1] = 1``, so ``paired_history[..., r]``
+        # is what lands *on* role r -- the opponent's gloves. This role's own
+        # offence is the other slot, the same ``1 - role`` the continuous-time
+        # buffer further down already uses.
+        #
+        # Reading ``role`` here priced the punches received. A sandbag throws
+        # none, so 490k transitions produced 0 points and 0.05% contact while
+        # every contact-gated term in the table paid exactly zero.
+        #
+        # ``paired_history`` shifts once per physics substep and a control step
+        # is four of them, so the 20 ms window the referee scores is the mean
+        # of the first four entries -- the last one alone is 5 ms, which reads
+        # a rebound as a miss.
         for role, agent in enumerate(AGENTS):
-            self.scorer[agent].step(
-                self.physics.paired_history[:, 0, role], self.step_dt
-            )
+            window = self.physics.paired_history[:, :4, 1 - role]
+            self.scorer[agent].step(window.mean(1), self.step_dt)
         terminated = {}
         for role, agent in enumerate(AGENTS):
             buffer = self.continuous_time_buffers[agent]
@@ -661,8 +673,27 @@ class MujocoSandbagEnv:
                 (start[agent], self._amp(agent)), -1
             )
             infos[f"terminal_critic_{role}"] = self._critic(agent)
+            # Placement, and what the fall ramp sees. ``contact`` alone cannot
+            # say why it is zero: too far, facing the wrong way, or a dead
+            # sensor all read the same. These three separate the three.
+            ego, other = self.scene[agent], self.get_opponent(agent)
+            torso = ego.body_names.index("torso_link")
+            opp_torso = other.body_names.index("torso_link")
             self.metrics[agent] = {
                 "fallen": low[:, AGENTS.index(agent)],
+                "gap_m": (
+                    ego.data.body_pos_w[:, torso, :2]
+                    - other.data.body_pos_w[:, opp_torso, :2]
+                ).norm(dim=-1),
+                "upright_m": (
+                    ego.data.body_pos_w[
+                        :,
+                        [ego.body_names.index(n) for n in FALL_BODY_NAMES],
+                        2,
+                    ]
+                    - self.physics.floor_height
+                ).amin(-1),
+                "touch_ns": self.scorer[agent].impulse.mean(-1),
                 # The three numbers that can be put next to the replay
                 # directly: 529 points, 105.1 s of contact, 105 ms cadence.
                 # Without them the only visible signal is a reward term whose

@@ -450,6 +450,24 @@ class OnPolicyRunner:
                         self.env.metrics.get(agent, {})
                         .get("points", torch.zeros_like(done))
                     ),
+                    # Three readings that say *why* contact is what it is:
+                    # trunk-to-trunk metres, the height the fall ramp prices,
+                    # and the impulse in N*s the scorer actually saw (the
+                    # referee's threshold is 5). Without them 0 contact is
+                    # indistinguishable from a distance problem or a dead
+                    # sensor, which is how the 755 table ran 10 updates blind.
+                    "gap_m": mean_valid(
+                        self.env.metrics.get(agent, {})
+                        .get("gap_m", torch.zeros_like(done))
+                    ),
+                    "upright_m": mean_valid(
+                        self.env.metrics.get(agent, {})
+                        .get("upright_m", torch.zeros_like(done))
+                    ),
+                    "touch_ns": mean_valid(
+                        self.env.metrics.get(agent, {})
+                        .get("touch_ns", torch.zeros_like(done))
+                    ),
                     "contact": mean_valid(
                         self.env.metrics.get(agent, {})
                         .get("contact", torch.zeros_like(done))

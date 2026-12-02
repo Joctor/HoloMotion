@@ -220,6 +220,9 @@ class MujocoSandbagEnv:
         self.fall_started = torch.full(
             (worlds, 2), -1, dtype=torch.long, device=device
         )
+        self.confirmed_fall = torch.zeros(
+            (worlds, 2), dtype=torch.bool, device=device
+        )
         self.continuous_time_buffers = {
             a: torch.zeros(worlds, device=device) for a in AGENTS
         }
@@ -594,6 +597,9 @@ class MujocoSandbagEnv:
             )
             >= scoring_config()["ko_confirmation_s"]
         )
+        # Held for the table: ``ko_penalty`` reads this step's confirmation, so
+        # the knockout is billed once rather than every step it lies there.
+        self.confirmed_fall = fallen
         return low, fallen
 
     def _nonfinite_worlds(self, values):

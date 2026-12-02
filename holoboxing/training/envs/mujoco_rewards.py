@@ -152,7 +152,7 @@ def terms(
         # 38% a folded arm collects from the same station.
         (
             "official_point",
-            255.0,
+            220.0,
             rewards.rule_point_reward,
             dict(
                 asset_cfg=own,
@@ -172,6 +172,24 @@ def terms(
                 # fold (``elbow_flex`` 0.14 -> 0.01). Half the bonus, and the
                 # fold gets the rest of it below.
                 pocket_bonus=1.0,
+                # 255 -> 220 with the triangle below, so that the realised
+                # price at 0.647 m -- the station of the best run on record --
+                # is unchanged: 220 * (1 + 0.957) = 430.5 against the ramp's
+                # 255 * 1.687 = 430.2. Scale is invisible to a normalised
+                # advantage; the ratio to the other nine terms is not, so the
+                # weight has to follow any change in the shape.
+                #
+                # Why a triangle: 4431-4470 held 0.60 m, collected the full
+                # x2.0, and scored 152 a round against 202 at 0.647. A ramp
+                # that is monotone in distance can only ever say "closer"; at
+                # 0.60 the fist is 6.7 cm from the plate and the elbow is
+                # locked, so "closer" stopped meaning "better" and the term
+                # paid 50 points a round for the privilege. The apex sits at
+                # 0.65 and the near edge at 0.58, which is the only way this
+                # table can say "close, but not on top of him".
+                pocket_peak_m=0.65,
+                pocket_near_m=0.58,
+                pocket_far_m=0.74,
                 # Off, and kept as a parameter rather than deleted: the branch
                 # is the only place in the table that prices an elbow, and the
                 # next attempt (a guard that stays folded, not a hit made folded)
@@ -415,11 +433,23 @@ def terms(
                 # instead.
                 stroke_ref=0.30,
                 stroke_floor=0.15,
-                # The referee's gate. A completed punch pays nothing unless it
-                # was hard enough to score, which makes this a price on the
-                # punches that already count and closes the twitch hole the
-                # stroke ramp opens (short travel is what a twitch has).
-                min_impact=5.0,
+                # The referee's gate, at 2.0 rather than 5.0. A completed punch
+                # should pay only if it was hard enough to mean something, and
+                # that was the whole job of this number: close the twitch hole
+                # the stroke ramp opens (short travel is what a twitch has).
+                #
+                # 5.0 was the referee's own 20 ms threshold, and it closed the
+                # term instead of the hole. Measured ``impact_ns`` is 3.11-3.45
+                # across 4301-4470 and has never once averaged above the gate,
+                # so at 5.0 only the ~3% of events carrying ``hit_max``-sized
+                # impulses completed: ``punch_cycle`` fell 141 a round (4364)
+                # to 8.8 (4439), i.e. from 7.2% of income to 0.8%, and the
+                # ``punch_stroke`` column was left reading whatever those three
+                # events happened to be. 2.0 sits under the mean, so the term
+                # pays on the population it is meant to price while still
+                # refusing a graze; the referee's 5 N*s is already enforced by
+                # ``official_point`` and does not need a second copy here.
+                min_impact=2.0,
             ),
         ),
         # The referee's economics with the one variable the table was blind to.

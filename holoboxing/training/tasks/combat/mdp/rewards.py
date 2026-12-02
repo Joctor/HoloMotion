@@ -1296,6 +1296,9 @@ def rule_point_reward(
     pocket_full_m: float = 0.60,
     pocket_zero_m: float = 0.75,
     pocket_bonus: float = 0.0,
+    pocket_peak_m: float = 0.0,
+    pocket_near_m: float = 0.58,
+    pocket_far_m: float = 0.74,
     fold_floor: float = 1.0,
 ) -> torch.Tensor:
     """Points awarded this step by the official impulse gate, priced by distance.
@@ -1361,13 +1364,34 @@ def rule_point_reward(
     is halved rather than removed -- the distance is worth keeping, it just is
     not worth buying at the price of the punch. ``fold_floor=1.0`` is the
     default, so every archived run keeps its exact arithmetic.
+
+    **Run 4431-4470: the ramp pointed at a station that cannot punch.** With
+    0.60 m full, the policy went there (pocket realised at 0.600, x2.0), and
+    everything the bonus was supposed to buy went backwards: ``pts_round``
+    202 -> 152, scoring events 202 -> 152, ``punch_mps`` 1.25 -> 1.14,
+    ``eta`` 8.61 -> 7.08, ``press_level`` 0.956 -> 0.915, and
+    ``ko_against_rate`` 0.005 -> 0.050. At 0.60 the chest is 6.7 cm from the
+    plate (``fist_gap``), the elbow is locked (``elbow_flex`` 0.004) and there
+    is nowhere to accelerate, so the extra 4.7 cm cost 50 points a round.
+    A one-sided ramp cannot express "too close"; ``pocket_peak_m`` turns the
+    price into a triangle with its apex at the station that actually won
+    (0.647, 202 a round) and its near edge at 0.58.
     """
     points = env.scorer.step_points[_role(asset_cfg.name)]
     price = points
     if pocket_bonus:
         gap = pelvis_gap(env, asset_cfg.name)
         price = price * (
-            1.0 + pocket_bonus * pocket_weight(gap, pocket_full_m, pocket_zero_m)
+            1.0
+            + pocket_bonus
+            * pocket_weight(
+                gap,
+                pocket_full_m,
+                pocket_zero_m,
+                pocket_peak_m,
+                pocket_near_m,
+                pocket_far_m,
+            )
         )
     if fold_floor < 1.0:
         # Mean over the two arms, not per hand: ``points`` is the pair's sum,
@@ -1381,16 +1405,35 @@ def rule_point_reward(
 
 
 def pocket_weight(
-    gap: torch.Tensor, full_m: float = 0.60, zero_m: float = 0.75
+    gap: torch.Tensor,
+    full_m: float = 0.60,
+    zero_m: float = 0.75,
+    peak_m: float = 0.0,
+    near_m: float = 0.58,
+    far_m: float = 0.74,
 ) -> torch.Tensor:
-    """Where a gap sits on the 0.60 m -> 0.75 m price ramp, in [0, 1].
+    """Where a gap sits on the station price curve, in [0, 1].
 
     One function, so the reward and the diagnostic column cannot disagree about
-    what "inside the pocket" means. Full at ``full_m`` (the winner's station),
-    zero at ``zero_m`` (ours), linear between: the gradient exists all the way
-    from where the policy stands today to where it has to end up, which is the
-    one thing ``range``'s Cauchy well at 0.61 never had.
+    what "inside the pocket" means.
+
+    ``peak_m=0`` keeps the one-sided ramp this term was born with: full at
+    ``full_m``, zero at ``zero_m``, linear between.
+
+    ``peak_m>0`` switches to a triangle: full at ``peak_m``, zero at ``near_m``
+    (too close) and at ``far_m`` (too far). The ramp is wrong in one direction
+    the moment the policy takes it seriously. Run 4431-4470 had 0.60 m as full,
+    pressed to it (pocket realised, x2.0, ``official_point`` 0.46) and paid for
+    the last 4.7 cm with 25% of the score: 202 -> 152 a round, scoring events
+    202 -> 152, ``punch_mps`` 1.25 -> 1.13, eta 8.61 -> 7.08, and a new
+    ``ko_against_rate`` at 0.05. A one-sided ramp has no way to say "too
+    close"; a triangle does, and 0.65 is where the best run on record stood
+    (4364: 202 a round at 0.647).
     """
+    if peak_m > 0.0:
+        rise = ((gap - near_m) / max(peak_m - near_m, 1e-6)).clamp(0.0, 1.0)
+        fall = ((far_m - gap) / max(far_m - peak_m, 1e-6)).clamp(0.0, 1.0)
+        return rise * fall
     span = max(zero_m - full_m, 1e-6)
     return ((zero_m - gap) / span).clamp(0.0, 1.0)
 

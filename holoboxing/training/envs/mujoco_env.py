@@ -220,6 +220,9 @@ class MujocoSandbagEnv:
         self.fall_started = torch.full(
             (worlds, 2), -1, dtype=torch.long, device=device
         )
+        self.confirmed_fall = torch.zeros(
+            (worlds, 2), dtype=torch.bool, device=device
+        )
         self.continuous_time_buffers = {
             a: torch.zeros(worlds, device=device) for a in AGENTS
         }
@@ -594,6 +597,9 @@ class MujocoSandbagEnv:
             )
             >= scoring_config()["ko_confirmation_s"]
         )
+        # Held for the table: ``ko_penalty`` reads this step's confirmation, so
+        # the knockout is billed once rather than every step it lies there.
+        self.confirmed_fall = fallen
         return low, fallen
 
     def _nonfinite_worlds(self, values):
@@ -699,11 +705,20 @@ class MujocoSandbagEnv:
                 # Without them the only visible signal is a reward term whose
                 # scale depends on weights; with them a run can be judged
                 # against the match rather than against the last run.
-                "points": self.scorer[agent].points,
+                "points": self.scorer[agent].points.clone(),
                 "contact": self.scorer[agent].contact.sum(-1).float(),
+                # Only a re-fire has a cadence: a hand's first score reads
+                # interval 0 s, which dragged this column to 20 ms while no
+                # hand had actually repeated. 0 now means "no re-fire yet".
                 "cadence": torch.where(
-                    self.scorer[agent].any_scored,
-                    self.scorer[agent].interval.min(-1).values,
+                    self.scorer[agent].landed.any(-1),
+                    torch.where(
+                        self.scorer[agent].landed,
+                        self.scorer[agent].interval,
+                        torch.full_like(
+                            self.scorer[agent].interval, float(HitScorer.COLD)
+                        ),
+                    ).min(-1).values,
                     torch.zeros_like(self.scorer[agent].points),
                 ),
             }

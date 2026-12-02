@@ -105,7 +105,15 @@ def terms(agent):
             "gap_hold",
             0.8,
             rewards.gap_hold_reward,
-            dict(asset_cfg=own, target_m=0.549, tol_m=0.09),
+            # 0.655, not the replay's 0.549: ``gap_m`` measures torso centre to
+            # torso centre, while the 0.549 in the replay is root(pelvis) to
+            # root. The offset is +0.106 m and it is measurable -- spawn_gap
+            # 0.549 puts `ego/gap_m` at 0.655 on the first iteration. Asking
+            # for 0.549 on a trunk ruler made the target unreachable: at the
+            # run's 0.698 the shape read 1 - 0.149/0.09 = 0, so this term paid
+            # 5% of its ceiling while the fighter was already 4 cm from the
+            # real distance.
+            dict(asset_cfg=own, target_m=0.655, tol_m=0.09),
         ),
         (
             "strike_speed",
@@ -121,16 +129,40 @@ def terms(agent):
         ),
         # ---- safety floor: penalties only, no income -------------------
         (
+            "upright",
+            # The one positive term not gated on contact. A penalty says "not
+            # here" and nothing else, so from 0.45 m up the body had no reason
+            # to hold itself up; the 2026-12-03 run sank 0.735 -> 0.558 m in
+            # nine updates with nothing pushing back. 0.02 per step is 60 a
+            # round against the 500 a 755 round collects: enough to stand, not
+            # enough to retire on. See upright_reward.
+            1.0,
+            rewards.upright_reward,
+            dict(asset_cfg=own, zero_m=0.45, full_m=0.66),
+        ),
+        (
             "fall_penalty",
-            # -200 per second is -4 per step on the ramp, so a fighter that
-            # goes down and stays down for the referee's 3 s confirmation pays
-            # ~600 against a round income of ~210. Three times the income is
-            # enough to make falling the worst thing on the table without
-            # making standing still the safest: an upright stance is 0.505 m
-            # and the ramp starts at 0.45, so no legal posture pays anything
-            # here -- the winner's own 0.657 m pelvis is 14 cm clear of it.
-            -200.0,
+            # -20 per second is -0.4 per step on the ramp: the warning, not the
+            # bill. At -200 it charged -5.23 per step against +0.0009 of
+            # contact income -- a 5000:1 range inside one episode, which is why
+            # value loss went 0.62 -> 397 and the policy stopped learning the
+            # task and drifted back to its prior distance.
+            -20.0,
             rewards.fall_penalty,
+            dict(asset_cfg=own),
+        ),
+        (
+            "ko_penalty",
+            # The bill, paid once on the step the KO is confirmed (three
+            # continuous seconds below 0.30 m, which already terminates the
+            # episode). A terminal charge is a terminal value the critic can
+            # represent; the same -200 spread over every fallen step was not.
+            #
+            # Weights in this table are per second and the env multiplies by
+            # dt=0.02, so a one-step event needs its price divided by dt:
+            # -10000 * 0.02 = -200, once.
+            -10000.0,
+            rewards.ko_penalty,
             dict(asset_cfg=own),
         ),
         (
@@ -154,7 +186,12 @@ def terms(agent):
         ),
         (
             "action_rate_l2",
-            -0.05,
+            # -0.05 charged -0.0203 per step at the 2026-12-03 operating point,
+            # against 0.0206 of gross contact income: a 99% tax, so the table
+            # netted -0.0045 and the cheapest way to improve it was to move
+            # less. -0.01 leaves the tax at 20% of income at that point and 13%
+            # at the winner's own rates, which is what a smoother is for.
+            -0.01,
             rewards.custom_action_rate_l2,
             dict(asset_cfg=own),
         ),

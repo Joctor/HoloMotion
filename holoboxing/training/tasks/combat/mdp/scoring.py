@@ -78,6 +78,10 @@ class HitScorer:
         # value is exactly what should be there between hits.
         self.interval = torch.full((worlds, 2), 0.0, device=device)
         self.first_hit = torch.ones(worlds, 2, dtype=torch.bool, device=device)
+        # A score whose hand had already landed: the only step on which
+        # ``interval`` means anything. A first hit reads 0 s and would be
+        # scored as a perfect cadence by mistake.
+        self.landed = torch.zeros(worlds, 2, dtype=torch.bool, device=device)
 
     # ------------------------------------------------------------------ state
     def reset(self, ids=None):
@@ -92,6 +96,7 @@ class HitScorer:
         self.since_hit[ids] = self.COLD
         self.interval[ids] = 0.0
         self.first_hit[ids] = True
+        self.landed[ids] = False
 
     def step(self, force, dt: float):
         """Advance one control step. ``force`` is ``[worlds, 2, 3]`` in newtons.
@@ -119,6 +124,7 @@ class HitScorer:
         # 0.10 s, not 0.08 s.
         elapsed = (self.since_hit + 1).to(impulse.dtype) * dt
         landed = scored & ~self.first_hit
+        self.landed = landed
         self.interval = torch.where(landed, elapsed, self.interval)
         self.since_hit = torch.where(
             scored,

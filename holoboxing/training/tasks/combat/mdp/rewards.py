@@ -801,6 +801,7 @@ def complete_punch_reward(
     impulse_soft: float = 0.5,
     speed_ref: float = 2.5,
     speed_floor: float = 0.35,
+    cycle_ref_steps: int = 0,
     # return_debug: bool = False,
     # ) -> torch.Tensor | tuple[torch.Tensor, dict]:
 ) -> torch.Tensor:
@@ -848,6 +849,23 @@ def complete_punch_reward(
     Impulse is mass times arrival speed, so the 5 N*s gate needs roughly 3 m/s,
     and the multiplier is the only term in the table that pays for the
     throwing speed itself rather than for its consequences.
+
+    ``cycle_ref_steps`` adds the one clock this payoff never read: the cycle
+    length. Contact fraction is ``2 * contact / cycle``, and run 4301-4320 --
+    the best-scoring run on record, 192 points a round -- sits at
+    ``contact_frac`` 0.35 against 755's 0.88. Both hands score there
+    (``score_l`` 89, ``score_r`` 96), so it is not a one-handed fighter: it is
+    a two-handed fighter whose completed cycle is 1.5-2x the winner's 215 ms
+    (0.3-0.45 s, by this term's own completion count). The winner is not
+    faster (0.77 m/s against our 1.36); its stroke is shorter, because the
+    guard is held forward with the elbow at 83 deg instead of falling back to
+    the shoulder -- which is the 0.746 -> 0.575 m shortening, 17 cm of arm
+    travel that the winner never spends. Nothing in the table priced
+    that difference, and ``punch_cycle`` was worth 20.6 a round (1.3% of
+    income) at a 0.4 s window -- a window our own cycle times out of. Paying
+    full below ``cycle_ref_steps`` and nothing at the window turns the term
+    into the only price on cadence, and keeps the point (88% of income) as the
+    thing it is a price on, not a competitor to it.
 
     The payoff depends on how far the fist actually travelled. A hard gate on
     ``closest`` (the previous design, 0.45 m from the opponent's torso centre)
@@ -1033,11 +1051,27 @@ def complete_punch_reward(
         # reads 0.29 and the slope is live from 0.5 m/s up.
         speed = (hand_max_pos / speed_ref).clamp(speed_floor, 1.0)
 
+        # How long the cycle took, as a price rather than a gate. ``max_steps``
+        # already throws away anything slower than the window, so a second hard
+        # cut at 12 steps would pay exactly zero for every punch this policy
+        # currently throws (0.3-0.45 s a cycle) and put the whole gradient
+        # outside the distribution. This ramp instead pays full at
+        # ``cycle_ref_steps`` and nothing at the timeout, so every 20 ms saved
+        # is worth something at every cycle length the policy can actually
+        # produce today: at 12 steps the price is 1.0, at 16 it is 0.5, and the
+        # smooth slope is what tells the two apart.
+        cycle = torch.ones_like(radial_vel)
+        if 0 < cycle_ref_steps < max_steps:
+            cycle = (
+                (max_steps - hand_steps.float())
+                / float(max_steps - cycle_ref_steps)
+            ).clamp(0.0, 1.0)
+
         reward = torch.zeros_like(radial_vel)
         if success_mask.any():
             reward[success_mask] = base_reward * speed[success_mask] * (
                 throw_floor + (1.0 - throw_floor) * level[success_mask]
-            )
+            ) * cycle[success_mask]
 
         # Timeouts: active too long without completion.
         timeout_mask = active_mask & (hand_steps > max_steps)

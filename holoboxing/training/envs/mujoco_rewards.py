@@ -131,6 +131,16 @@ def terms(
         # whole proximity budget, so the cheapest way to the ceiling is now to
         # score rather than to loiter.
         #
+        # 420 -> 255, fold_floor back to its identity. Run 4301-4320 paid the
+        # fold 0.6-1.0 for twenty updates and `elbow_flex` went 0.010 -> 0.007:
+        # sitting down. The reason is that a fold is not an action that can be
+        # bought at this station -- at 0.672 m the shoulder-to-plate distance is
+        # 0.34 m (`reach_m`), so a straight arm reaches and the elbow has no
+        # reason to bend. The fold is a *property of* 0.575 m, not a lever that
+        # gets us there, so the factor was a flat 40% tax on every point with no
+        # differential in it. 255 = 190 x 2.04 / 1.52 keeps the realised price
+        # at the station this run holds exactly where it was (387.6).
+        #
         # 420 from 190, because the fold factor below multiplies every point by
         # 0.60-1.00 and the total paid out must not change with it: at the pose
         # this run actually holds (pgap 0.672, ``elbow_flex`` 0.01) the old
@@ -142,7 +152,7 @@ def terms(
         # 38% a folded arm collects from the same station.
         (
             "official_point",
-            420.0,
+            255.0,
             rewards.rule_point_reward,
             dict(
                 asset_cfg=own,
@@ -162,14 +172,13 @@ def terms(
                 # fold (``elbow_flex`` 0.14 -> 0.01). Half the bonus, and the
                 # fold gets the rest of it below.
                 pocket_bonus=1.0,
-                # 0.6 rather than the 0.35 ``press`` carries: a point scored on
-                # a locked arm still pays 60%, so the term cannot flip the sign
-                # of the exchange in one update and drive the policy off the
-                # station it just spent 51 updates finding. From the current
-                # station (0.672 m, fold 0.01) the factor is 0.92 of the face
-                # value of a point; at a 755-figured 0.60 m with a 0.6 fold it
-                # is 1.68, i.e. +83% for the same referee event.
-                fold_floor=0.6,
+                # Off, and kept as a parameter rather than deleted: the branch
+                # is the only place in the table that prices an elbow, and the
+                # next attempt (a guard that stays folded, not a hit made folded)
+                # will want the same expression with a different reading of
+                # ``elbow_flexion``. 4301-4320 is the evidence for leaving it at
+                # 1.0: 20 updates of 0.6 moved the fold by -0.003.
+                fold_floor=1.0,
             ),
         ),
         # -140: 2.8/point against 3.8 paid for a point scored, i.e. the table
@@ -348,9 +357,19 @@ def terms(
         # shape but has 0.6 s of contact all round. Six keeps the arm moving
         # and stops the table from paying twice for a rhythm that competes with
         # ``press``.
+        # 6 -> 40 and a cycle-length price. ``pts_round`` is
+        # ``60 x contact_frac x eta``; eta is at 9.0 of a possible 10 on the
+        # best run we have (4301-4320, 192 a round) and contact is 0.35 against
+        # 755's 0.88. Both hands score (89 / 96), so the missing money is not
+        # force and not one-sidedness: it is that a completed cycle is 1.5-2x
+        # the winner's 215 ms (0.3-0.45 s by this term's own count). Six a
+        # round cannot buy that (20.6, 1.3% of income); forty can, and
+        # ``cycle_ref_steps=12`` puts the price on the clock itself, paid full
+        # at 240 ms and nothing at the 400 ms window, instead of a cliff at 12
+        # steps that would pay zero for everything the policy throws today.
         (
             "punch_cycle",
-            6.0,
+            40.0,
             rewards.complete_punch_reward,
             dict(
                 asset_cfg=own,
@@ -377,6 +396,13 @@ def terms(
                 # it mattered. At 0.20 the slope is live from 0.5 m/s onward.
                 speed_ref=2.5,
                 speed_floor=0.20,
+                # 755's 215 ms is 10.75 steps; the guard is 12 (240 ms) so the
+                # full price sits just under the winner's clock rather than on
+                # it, and 20 (the timeout) pays nothing. Everything in between
+                # is linear, which is the part that matters: a 16-step cycle
+                # pays 0.5 today and 1.0 tomorrow, and that slope is what the
+                # policy can actually follow.
+                cycle_ref_steps=12,
             ),
         ),
         # The referee's economics with the one variable the table was blind to.

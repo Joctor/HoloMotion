@@ -802,6 +802,9 @@ def complete_punch_reward(
     speed_ref: float = 2.5,
     speed_floor: float = 0.35,
     cycle_ref_steps: int = 0,
+    stroke_ref: float = 0.0,
+    stroke_floor: float = 0.0,
+    min_impact: float = 0.0,
     # return_debug: bool = False,
     # ) -> torch.Tensor | tuple[torch.Tensor, dict]:
 ) -> torch.Tensor:
@@ -866,6 +869,35 @@ def complete_punch_reward(
     full below ``cycle_ref_steps`` and nothing at the window turns the term
     into the only price on cadence, and keeps the point (88% of income) as the
     thing it is a price on, not a competitor to it.
+
+    ``cycle_ref_steps`` was tried and measured worthless, so it defaults off.
+    Run 4351-4383 paid 129.7/round at weight 40 (7.2% of income) and the clock
+    did not move: 174 scoring events a round is 690 ms per hand, exactly what
+    it was before the term existed, while ``punch_mps`` *fell* 1.52 -> 1.22.
+    The arithmetic says where that money went. 130/40 = 3.24 effective cycles,
+    i.e. ~16 completed round trips at speed 0.49 and level 0.8, out of 174
+    scoring events -- 9%. The other 158 are slower than the 0.4 s window and
+    were never counted, so the term was paying a handful of sub-250 ms
+    twitches beside the plate. A clock cannot be bought by pricing the clock
+    when the clock is set by geometry.
+
+    ``stroke_ref`` / ``stroke_floor`` price the geometry instead: the distance
+    the fist actually travelled from the point it turned around to the plate,
+    ``start_dist - closest``. This is the one variable in the 755 comparison
+    that no term has ever read -- ``reach_m`` is logged but never paid, and
+    ``guard_fwd_m`` prices where the glove *is*, not how far it goes. The
+    winner's guard sits forward with the elbow at 83 deg so a punch costs 0.17
+    m of travel; ours falls back to the shoulder and costs 0.33, which at 1.22
+    m/s is the 550 ms round trip, which is the 690 ms per hand. Shortening the
+    travel is the only way to make contact time hold more punches, and the
+    price is on the event (a completed punch), not on the pose, so it cannot be
+    farmed by standing in a squat.
+
+    ``min_impact`` closes the one hole the stroke ramp opens: a 3 cm twitch at
+    the plate has a *short* stroke and would collect the whole bonus. Set it to
+    the referee's own gate and a completed punch pays nothing unless it was
+    hard enough to score -- which is also what makes the term a price on the
+    punches that already score rather than a second, unearned income.
 
     The payoff depends on how far the fist actually travelled. A hard gate on
     ``closest`` (the previous design, 0.45 m from the opponent's torso centre)
@@ -961,6 +993,13 @@ def complete_punch_reward(
     state.setdefault(
         "closest", torch.full((num_envs, 2), FAR_M, device=device)
     )
+    # Where the fist was when it turned around. The stroke of a punch is
+    # ``start_dist - closest``, i.e. the travel that the *retract* gives back,
+    # and it is read at completion -- not as a position, so a fighter cannot
+    # collect it by holding the glove anywhere in particular.
+    state.setdefault(
+        "start_dist", torch.full((num_envs, 2), FAR_M, device=device)
+    )
     # Peak 20 ms impulse seen from this hand while the punch was live. The
     # impact happens one or two steps before the retract that completes the
     # cycle, so the payoff has to be carried in the cycle state instead of read
@@ -973,6 +1012,7 @@ def complete_punch_reward(
         state["closest"],
         state["impact"],
     )
+    start_dist = state["start_dist"]
 
     # Helper to process one hand (index 0: left, 1: right)
     def _process_hand(
@@ -986,6 +1026,7 @@ def complete_punch_reward(
         hand_max_pos = max_pos_speed[:, hand_idx]
         hand_closest = closest[:, hand_idx]
         hand_impact = impact[:, hand_idx]
+        hand_start = start_dist[:, hand_idx]
 
         # Start: outward speed above threshold.
         start_mask = (hand_phase == 0) & (radial_vel > v_start_thresh)
@@ -995,6 +1036,7 @@ def complete_punch_reward(
             hand_max_pos[start_mask] = radial_vel[start_mask]
             hand_closest[start_mask] = target_dist[start_mask]
             hand_impact[start_mask] = hand_impulse[start_mask]
+            hand_start[start_mask] = target_dist[start_mask]
 
         # Update active punches.
         active_mask = hand_phase == 1
@@ -1020,6 +1062,11 @@ def complete_punch_reward(
             & (hand_steps <= max_steps)
             & (hand_closest <= reach_max)
         )
+        # And, when asked, it has to have landed. Without this the stroke ramp
+        # below is a reward for twitching the glove 3 cm beside the plate: a
+        # short stroke is exactly what a twitch has.
+        if min_impact > 0.0:
+            success_mask = success_mask & (hand_impact >= min_impact)
 
         # Depth of the throw: 0 at ``reach_max`` (the old free lunch), 1 at
         # ``reach_min`` (glove on the torso). Squared so that the arm has to
@@ -1067,11 +1114,27 @@ def complete_punch_reward(
                 / float(max_steps - cycle_ref_steps)
             ).clamp(0.0, 1.0)
 
+        # How far the fist travelled to get here: from the point it turned
+        # around to its closest approach. Paid on the event, so the only way to
+        # collect it is to complete a punch that landed; a shorter stroke is
+        # worth proportionally more because it is what buys the next punch.
+        stroke = (hand_start - hand_closest).clamp_min(0.0)
+        stroke_weight = torch.ones_like(radial_vel)
+        if stroke_floor < stroke_ref:
+            stroke_weight = (
+                (stroke_ref - stroke) / (stroke_ref - stroke_floor)
+            ).clamp(0.0, 1.0)
+
         reward = torch.zeros_like(radial_vel)
         if success_mask.any():
-            reward[success_mask] = base_reward * speed[success_mask] * (
-                throw_floor + (1.0 - throw_floor) * level[success_mask]
-            ) * cycle[success_mask]
+            reward[success_mask] = (
+                base_reward
+                * speed[success_mask]
+                * (throw_floor + (1.0 - throw_floor) * level[success_mask])
+                * cycle[success_mask]
+                * stroke_weight[success_mask]
+            )
+            stroke_samples.append(stroke[success_mask].detach())
 
         # Timeouts: active too long without completion.
         timeout_mask = active_mask & (hand_steps > max_steps)
@@ -1094,12 +1157,26 @@ def complete_punch_reward(
         return reward, start_mask, success_mask
 
     window = env.scorer.impulse_of(_role(asset_cfg.name))
+    stroke_samples: list[torch.Tensor] = []
     reward_l, l_start, l_complete = _process_hand(
         l_radial_vel, hand_idx=0, target_dist=l_target_dist, hand_impulse=window[:, 0]
     )
     reward_r, r_start, r_complete = _process_hand(
         r_radial_vel, hand_idx=1, target_dist=r_target_dist, hand_impulse=window[:, 1]
     )
+
+    # Telemetry: how far a completed punch travelled. Printed because the two
+    # constants of the stroke ramp below were chosen from an argument, not
+    # from a measurement -- ``reach_m`` is shoulder-to-plate and says nothing
+    # about the excursion, so without this column the next run cannot tell
+    # "the ramp is too soft" from "the fist already travels 8 cm".
+    if stroke_samples:
+        sample = torch.cat(stroke_samples).mean()
+        previous = getattr(env, "punch_stroke_ema", None)
+        if previous is None or previous.shape != ():
+            env.punch_stroke_ema = sample.detach().clone()
+        else:
+            env.punch_stroke_ema = 0.98 * previous + 0.02 * sample.detach()
 
     total_reward = reward_l + reward_r
 

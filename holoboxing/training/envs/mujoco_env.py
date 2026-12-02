@@ -1552,6 +1552,16 @@ class MujocoSandbagEnv:
                 # 0.21 m of vertical buried in it.
                 "press_level": press_level(self, agent).amax(dim=-1),
                 "fist_gap": fist_torso_gap(self, agent).amin(dim=-1),
+                # How far a completed punch travelled, m (EMA inside
+                # ``complete_punch_reward``). The stroke ramp in that term is
+                # the only price on the excursion, and its two constants were
+                # reasoned rather than measured, so this column is what decides
+                # whether the next run is "ramp too soft" or "already 8 cm".
+                "punch_stroke": (
+                    self.punch_stroke_ema.reshape(1).expand(self.num_envs)
+                    if hasattr(self, "punch_stroke_ema")
+                    else torch.zeros(self.num_envs, device=self.device)
+                ),
                 "contact": (
                     self.scorer.peak_impulse(index) > 0.05
                 ).float(),

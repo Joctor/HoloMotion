@@ -357,26 +357,35 @@ def terms(
         # shape but has 0.6 s of contact all round. Six keeps the arm moving
         # and stops the table from paying twice for a rhythm that competes with
         # ``press``.
-        # 6 -> 40 and a cycle-length price. ``pts_round`` is
-        # ``60 x contact_frac x eta``; eta is at 9.0 of a possible 10 on the
-        # best run we have (4301-4320, 192 a round) and contact is 0.35 against
-        # 755's 0.88. Both hands score (89 / 96), so the missing money is not
-        # force and not one-sidedness: it is that a completed cycle is 1.5-2x
-        # the winner's 215 ms (0.3-0.45 s by this term's own count). Six a
-        # round cannot buy that (20.6, 1.3% of income); forty can, and
-        # ``cycle_ref_steps=12`` puts the price on the clock itself, paid full
-        # at 240 ms and nothing at the 400 ms window, instead of a cliff at 12
-        # steps that would pay zero for everything the policy throws today.
+        # 6 -> 40 and a cycle-length price, then 40 -> 8 and a stroke price.
+        # ``pts_round`` is ``60 x contact_frac x eta``; eta is at 9.0 of a
+        # possible 10 on the best run we have (4301-4320, 192 a round) and
+        # contact is 0.35 against 755's 0.88. The clock version was run and it
+        # bought nothing: 4351-4383 paid 129.7/round (7.2% of income) and the
+        # per-hand scoring interval stayed at 690 ms while ``punch_mps`` fell
+        # 1.52 -> 1.22. 130/40 = 3.24 effective cycles is ~16 completed round
+        # trips out of 174 scoring events, i.e. it was paying sub-250 ms
+        # twitches and the 158 real punches were slower than the 0.4 s window
+        # and were never counted. A clock cannot be bought by pricing the
+        # clock when geometry sets the clock: a 0.33 m excursion at 1.22 m/s
+        # *is* the 550 ms round trip. So the price moves to the excursion
+        # (``stroke_ref``/``stroke_floor``), which nothing has ever read, and
+        # ``min_impact`` = the referee's own 5 N*s keeps the twitches that the
+        # short-stroke ramp would otherwise reward from collecting anything.
         (
             "punch_cycle",
-            40.0,
+            8.0,
             rewards.complete_punch_reward,
             dict(
                 asset_cfg=own,
                 v_start_thresh=0.45,
                 base_reward=1.0,
                 retract_ratio=0.3,
-                max_steps=20,
+                # 40, not 20: the punches that score are 690 ms apart, so the
+                # old 400 ms window threw away every one of them and kept only
+                # the twitches. 800 ms covers the population it is meant to
+                # price.
+                max_steps=40,
                 min_dist=0.45,
                 max_dist=1.15,
                 scale=0.22,
@@ -396,13 +405,21 @@ def terms(
                 # it mattered. At 0.20 the slope is live from 0.5 m/s onward.
                 speed_ref=2.5,
                 speed_floor=0.20,
-                # 755's 215 ms is 10.75 steps; the guard is 12 (240 ms) so the
-                # full price sits just under the winner's clock rather than on
-                # it, and 20 (the timeout) pays nothing. Everything in between
-                # is linear, which is the part that matters: a 16-step cycle
-                # pays 0.5 today and 1.0 tomorrow, and that slope is what the
-                # policy can actually follow.
-                cycle_ref_steps=12,
+                # Off. The clock is the consequence; see the block above.
+                cycle_ref_steps=0,
+                # Full price at a 150 mm stroke (755's folded guard, 0.746 ->
+                # 0.575 m), nothing at 300 mm (the arm falling back to the
+                # shoulder). Both ends are the two lengths the elbow geometry
+                # already gives, not a guess at today's number; the run prints
+                # ``ego/punch_stroke`` so the next one can be set from data
+                # instead.
+                stroke_ref=0.30,
+                stroke_floor=0.15,
+                # The referee's gate. A completed punch pays nothing unless it
+                # was hard enough to score, which makes this a price on the
+                # punches that already count and closes the twitch hole the
+                # stroke ramp opens (short travel is what a twitch has).
+                min_impact=5.0,
             ),
         ),
         # The referee's economics with the one variable the table was blind to.

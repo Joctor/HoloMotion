@@ -628,20 +628,22 @@ class MujocoSandbagEnv:
         self.previous_p = self.previous_q = self.history = None
         self.action_managers, self.controllers = {}, {}
         self.reward_terms, self.metrics = {}, {}
-        # Decaying envelopes for the two swing columns. Two tensors per agent
-        # and per joint group: (high, low) in the metric's own units. They are
+        # Decaying envelopes for the swing columns, one per hand. Two tensors
+        # per hand and joint group: (high, low) in the metric's own units.
+        # Split by hand because the two arms are not symmetric in this
+        # technique: the replay's winner throws from both, and a single
+        # average reads 0.30 when one arm is a full piston and the other is
+        # locked -- the exact failure the column exists to catch. They are
         # seeded from the first measured pose in ``_reset`` so a resumed run
         # does not inherit the previous episode's swing.
         self.swing = {
             agent: {
-                "elbow": (
+                f"{joint}_{side}": (
                     torch.zeros(worlds, device=device),
                     torch.zeros(worlds, device=device),
-                ),
-                "shoulder": (
-                    torch.zeros(worlds, device=device),
-                    torch.zeros(worlds, device=device),
-                ),
+                )
+                for joint in ("elbow", "shoulder")
+                for side in ("l", "r")
             }
             for agent in AGENTS
         }
@@ -1084,17 +1086,25 @@ class MujocoSandbagEnv:
             )
             elbow = qpos[
                 ids[:, None], self.physics.qi[role][list(POSTURE_ELBOW)]
-            ].mean(-1)
+            ]
             shoulder = qpos[
                 ids[:, None],
                 self.physics.qi[role][list(POSTURE_SHOULDER_PITCH)],
-            ].mean(-1)
-            self.swing[agent]["elbow"][0][ids] = (
-                (elbow - 0.35) / 1.10
-            ).clamp(0.0, 1.0)
-            self.swing[agent]["elbow"][1][ids] = self.swing[agent]["elbow"][0][ids]
-            self.swing[agent]["shoulder"][0][ids] = shoulder
-            self.swing[agent]["shoulder"][1][ids] = shoulder
+            ]
+            # One envelope per hand. ``POSTURE_ELBOW`` is ordered left, right,
+            # so column 0 is the left elbow and column 1 the right; both sides
+            # are seeded with the same normalisation ``elbow_flexion`` uses
+            # (0.35 rad straight -> 1.45 rad folded), so the envelopes seeded
+            # here and the values fed in ``step`` are on one scale.
+            for side, column in (("l", 0), ("r", 1)):
+                bent = self.swing[agent][f"elbow_{side}"]
+                bent[0][ids] = ((elbow[:, column] - 0.35) / 1.10).clamp(
+                    0.0, 1.0
+                )
+                bent[1][ids] = bent[0][ids]
+                lift = self.swing[agent][f"shoulder_{side}"]
+                lift[0][ids] = shoulder[:, column]
+                lift[1][ids] = shoulder[:, column]
             self.action_managers[agent].action[ids] = 0
             self.action_managers[agent].prev_action[ids] = 0
             self.controllers[agent].reset(ids)
@@ -1584,23 +1594,30 @@ class MujocoSandbagEnv:
             scored_now = self.scorer.step_points[index].float()
             pelvis = pelvis_gap(self, agent)
             posture = self._posture(agent)
-            # Swing envelopes. ``hi``/``lo`` first take the running extreme,
-            # then relax toward the present value at SWING_DECAY, so a metric
-            # reports the range over roughly the last 20 s rather than the
-            # range since the run started. Seeded in ``_reset``.
+            # Swing envelopes, per hand. ``hi``/``lo`` first take the running
+            # extreme, then relax toward the present value at SWING_DECAY, so a
+            # metric reports the range over roughly the last 20 s rather than
+            # the range since the run started. Seeded in ``_reset``.
+            # ``elbow_flexion`` and the shoulder read are both [worlds, 2] with
+            # the columns ordered left, right -- the same order ``_reset``
+            # seeds in. They are kept as columns rather than averaged: one arm
+            # piston and one arm locked is precisely the case a single mean
+            # hides, and it averages to ~0.30, right at the pass mark.
             elbow = elbow_flexion(self, agent)
             shoulder = self.scene[agent].data.joint_pos[
                 :, list(POSTURE_SHOULDER_PITCH)
-            ].mean(-1)
+            ]
             swing = {}
             for name, value in (("elbow", elbow), ("shoulder", shoulder)):
-                high, low = self.swing[agent][name]
-                high = torch.maximum(high, value)
-                low = torch.minimum(low, value)
-                high = high + (1.0 - SWING_DECAY) * (value - high)
-                low = low + (1.0 - SWING_DECAY) * (value - low)
-                self.swing[agent][name] = (high, low)
-                swing[name] = high - low
+                for side, column in (("l", 0), ("r", 1)):
+                    high, low = self.swing[agent][f"{name}_{side}"]
+                    present = value[:, column]
+                    high = torch.maximum(high, present)
+                    low = torch.minimum(low, present)
+                    high = high + (1.0 - SWING_DECAY) * (present - high)
+                    low = low + (1.0 - SWING_DECAY) * (present - low)
+                    self.swing[agent][f"{name}_{side}"] = (high, low)
+                    swing[f"{name}_{side}"] = high - low
             dcm = self._dcm_split(agent, posture["heading"])
             # ``low`` is a bool mask; PyTorch refuses ``1.0 - bool``. Build the
             # complement once, in the dtype of the numbers it multiplies, and
@@ -1736,11 +1753,17 @@ class MujocoSandbagEnv:
                 **posture,
                 # Range of motion over the last ~20 s, not the mean. A locked
                 # elbow and a 35 deg piston read the same ``elbow_flex``; these
-                # two columns are what separate "learned the technique" from
-                # "holding the pose". ``elbow`` shares the 0..1 units of
-                # ``elbow_flex``; ``shoulder`` is radians.
-                "elbow_swing": swing["elbow"],
-                "shoulder_swing": swing["shoulder"],
+                # four columns are what separate "learned the technique" from
+                # "holding the pose", and they are per hand because the
+                # technique is: 755 throws 0.676 rad from the left elbow and
+                # 0.533 from the right, so an averaged column would pass a
+                # fighter that only ever moves one arm. ``elbow_*`` shares the
+                # 0..1 units of ``elbow_flex`` (0.35 rad straight -> 1.45
+                # folded); ``shoulder_*`` is radians of pitch.
+                "elbow_swing_l": swing["elbow_l"],
+                "elbow_swing_r": swing["elbow_r"],
+                "shoulder_swing_l": swing["shoulder_l"],
+                "shoulder_swing_r": swing["shoulder_r"],
                 # Capture-point offset, m. Logged rather than priced for now:
                 # the dead zone has to be set from the distribution this
                 # policy actually produces, and the three previous attempts at

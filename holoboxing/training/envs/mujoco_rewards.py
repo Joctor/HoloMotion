@@ -575,16 +575,11 @@ def terms(
         # not at the chest), and it is read on a directly actuated joint, so
         # unlike "step 1 cm closer" it has gradient in every state the policy
         # already visits.
-        # Off. See ``retract_after_score_reward``: both winning opponents held
-        # contact for 52 s and 23 s per hand and fell zero times, so "hold and
-        # you fall" was a guess, and 25 was paying for the behaviour that lost
-        # 3:529. Kept registered at 0 so re-enabling is a one-line experiment.
-        (
-            "punch_retract",
-            0.0,
-            rewards.retract_after_score_reward,
-            dict(asset_cfg=own, release_distance=0.28, max_steps=20),
-        ),
+        # ``punch_retract`` (25 -> 0) is not in the table any more. It paid for
+        # pulling the hand back after a point, which is the behaviour that lost
+        # 3:529: both winning opponents held contact for 52 s and 23 s per hand
+        # and fell zero times. ``rewards.retract_after_score_reward`` is still
+        # there if the question comes back.
         (
             "ko_terminal",
             3000.0,
@@ -826,32 +821,14 @@ def terms(
             rewards.com_drop_reward,
             dict(asset_cfg=own),
         ),
-        (
-            "lean_back",
-            # Kept at zero, not deleted: it is the only term here whose sign
-            # matches the direction the falls actually go, and the measurement
-            # that proved that is worth keeping the code around.
-            #
-            # The direction is settled. ``fall_lead_com_fwd_m`` reads -0.32 m
-            # at the crossing against +0.04 m in normal stepping, i.e. at the
-            # moment the body crosses the fall line its ankles are 32 cm in
-            # front of its own centre of mass. Trunk angle and mass offset
-            # agree, so the falls are backward in the body frame; the "falls
-            # forwards" reading has to come from the camera or from a fighter
-            # that has turned its back, not from the physics.
-            #
-            # What killed the term is its timing, not its direction. It billed
-            # 1.2 per round against a round income of 144 -- 0.8%, spread over
-            # the last second before the body is already going down, which is
-            # the same failure ``fall_enter`` has: the price arrives when
-            # nothing can act on it. At -6000 ``fall_enter`` cost 28.4 and
-            # moved the fall rate by nothing, so a term five times weaker is
-            # not going to either. Zero until there is a version that fires
-            # while a step can still fix things.
-            0.0,
-            rewards.lean_back_penalty,
-            dict(asset_cfg=own, free=0.06, span=0.10),
-        ),
+        # ``lean_back`` (weight 0.0) is gone. Its direction was right -- every
+        # recorded fall crosses the line with the mass 0.32 m *behind* the
+        # ankles, i.e. backwards -- but it billed 1.2/round out of 144 and only
+        # over the last second before the body was already going down, which is
+        # the same lateness that made ``fall_enter`` at -6000 move the fall rate
+        # by nothing. The backward direction is charged by the narrow rear band
+        # of ``upright`` and ``com_support`` instead. The function stays in
+        # ``rewards.lean_back_penalty``.
         (
             "capture_step",
             # The one thing that has never been priced: where the foot lands.
@@ -894,8 +871,8 @@ def terms(
             # low", it is that this term arrives too late to say which step was
             # wrong: once the body is under 0.30 m there is no action left, and
             # a price on an unavoidable outcome is variance, not gradient.
-            # Keep it at -1200 as the accounting of the event and put the
-            # learning signal upstream (`lean_back` below).
+            # Keep it at -1200 as the accounting of the event; the upstream
+            # signal is ``capture_step`` below, which prices the step instead.
             -1200.0,
             rewards.fall_enter_penalty,
             dict(asset_cfg=own),

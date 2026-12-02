@@ -702,115 +702,17 @@ class OnPolicyRunner:
                     "fall_near_push": mean_valid(
                         torch.full_like(done, fall_share(1), dtype=torch.float32)
                     ),
-                    "fall_near_push_1s": mean_valid(
-                        torch.full_like(done, fall_share(2), dtype=torch.float32)
-                    ),
-                    # Share of this role's falls that climbed back over the
-                    # line. This is the column the recovery reward is trying
-                    # to move, and the one number that separates "learned not
-                    # to fall" from "learned to get up": a run that halves
-                    # falls and leaves this flat has bought avoidance, not
-                    # resilience, and the 22% of entries that still end in a
-                    # KO are untouched.
-                    "fall_recovery": mean_valid(
-                        torch.full_like(done, fall_share(3), dtype=torch.float32)
-                    ),
                     # Knockout rates for this role, cumulative over the whole
                     # process rather than this update. One update is 4096
                     # worlds x 24 steps = 33 rounds and a knockout is a ~5%
                     # event, so a per-update rate is 0, 1 or 2 events wide --
-                    # noise with a denominator. ``fall_recovery`` above says
-                    # whether a fall was survivable; these say how often the
-                    # round actually ended with a body on the floor, split by
-                    # who was on it. That split is the whole point: a signed
-                    # ``ko_signal`` summed over a run cancels our knockouts
-                    # against theirs and reports a healthy 0.000.
+                    # noise with a denominator. The split by row matters: a
+                    # signed ``ko_signal`` summed over a run cancels our
+                    # knockouts against theirs and reports a healthy 0.000.
                     "ko_against_rate": float(self.env.ko_watch[row, 0])
                     / max(float(self.env.round_watch), 1.0),
                     "ko_for_rate": float(self.env.ko_watch[row, 1])
                     / max(float(self.env.round_watch), 1.0),
-                    # Precursor posture, averaged over the falls this process
-                    # has seen. The window is the 0.5 s before the body crossed
-                    # 0.30 m, not the KO: tilt says the fighter leaned itself
-                    # out (fix the retreat), a small gap says it was worked at
-                    # chest range (fix contact), and a low pelvis says it
-                    # squatted under the line (fix the stance). Three different
-                    # fixes, so read them together or not at all.
-                    "fall_lead_tilt_deg": float(self.env.lead_watch[row, 0])
-                    / max(float(self.env.lead_watch[row, 3]), 1.0),
-                    "fall_lead_gap_m": float(self.env.lead_watch[row, 1])
-                    / max(float(self.env.lead_watch[row, 3]), 1.0),
-                    "fall_lead_pelvis_m": float(self.env.lead_watch[row, 2])
-                    / max(float(self.env.lead_watch[row, 3]), 1.0),
-                    # Signed torso pitch at the crossing: positive is forward.
-                    # Face first means it leaned into its own punch, backwards
-                    # means something moved it, and the two have opposite
-                    # fixes. The window is not used here on purpose -- the
-                    # sign at the crossing is the state that lost the round.
-                    "fall_lead_pitch_deg": float(self.env.lead_watch[row, 4])
-                    / max(float(self.env.lead_watch[row, 3]), 1.0),
-                    # Peak capture-point offset over that window, not the value
-                    # at the crossing: once the body is horizontal the
-                    # pendulum height has collapsed and the offset describes
-                    # where it landed, not where it was doomed. Standing at
-                    # 0.7 m with a 0.15 m support half-width, 0.30 m of offset
-                    # is already unrecoverable; read this against
-                    # ``dcm_offset_m`` below, which is the same quantity
-                    # averaged over the whole round.
-                    "fall_lead_dcm_m": float(self.env.lead_watch[row, 5])
-                    / max(float(self.env.lead_watch[row, 3]), 1.0),
-                    # Peak impulse *taken* in the 0.5 s before the crossing.
-                    # A fall a third of a second after a clean hit and a fall
-                    # with nothing near it are different diseases.
-                    "fall_lead_hit_ns": float(self.env.lead_watch[row, 6])
-                    / max(float(self.env.lead_watch[row, 3]), 1.0),
-                    # The same for the fighter's own glove. A cross that puts
-                    # the shoulder past the front foot unbalances the thrower,
-                    # not the thrown-at; if this column is the one that is high,
-                    # the fall is self-inflicted and the fix is the retract,
-                    # not the balance term.
-                    "fall_lead_dealt_ns": float(self.env.lead_watch[row, 7])
-                    / max(float(self.env.lead_watch[row, 3]), 1.0),
-                    # Capture point at five lags before the crossing, 0.25 s to
-                    # 2.0 s. One lag cannot separate a step from a ramp: a body
-                    # that was already 0.5 m out a second early drifted there
-                    # and a dead zone can price it, while a body that was at its
-                    # own round average until half a second before is a step,
-                    # and no dense term inside the 0.37 s credit horizon can
-                    # see a step coming. Read the series against
-                    # ``dcm_offset_m``, which is the same quantity per round.
-                    **{
-                        f"fall_lead_dcm_{lag}ms": float(
-                            self.env.lead_watch[row, column]
-                        )
-                        / max(float(self.env.lead_watch[row, 3]), 1.0)
-                        for column, lag in (
-                            (8, 250),
-                            (9, 500),
-                            (10, 750),
-                            (11, 1000),
-                            (12, 2000),
-                        )
-                    },
-                    # Difference in ankle height before the crossing: over
-                    # the last 0.5 s and at the crossing itself. A fall that
-                    # starts while one foot is in the air is a step that was
-                    # never completed, which no amount of balance reward can
-                    # fix, because the base it was balancing on had already
-                    # gone.
-                    "fall_lead_lift_m": float(self.env.lead_watch[row, 13])
-                    / max(float(self.env.lead_watch[row, 3]), 1.0),
-                    "fall_lead_lift_now_m": float(self.env.lead_watch[row, 14])
-                    / max(float(self.env.lead_watch[row, 3]), 1.0),
-                    # Sign kept, and the only forward column in the log that
-                    # has one. Positive means the mass is *ahead* of the ankle
-                    # midpoint at the crossing, i.e. the body went towards the
-                    # opponent while the trunk (``fall_lead_pitch_deg``, also
-                    # here) rocked backwards. Those two are not contradictions,
-                    # they are a sit-down, and the pair decides which quantity
-                    # ``lean_back`` should be charging.
-                    "fall_lead_com_fwd_m": float(self.env.lead_watch[row, 15])
-                    / max(float(self.env.lead_watch[row, 3]), 1.0),
                     # Share of steps spent on one foot at all, per round. If
                     # this is small the fighter never steps and every lateral
                     # excursion has to be absorbed by the ankles; if it is
@@ -836,27 +738,21 @@ class OnPolicyRunner:
                     "gap_first_num": mean_valid(
                         metrics.get("gap_first", empty)
                     ),
+                    # The distance each root has travelled since the reset.
+                    # ``hit_ns`` is the mean over every world-step (95% air),
+                    # so it only moves in the third decimal; ``hit_max_ns`` is
+                    # the one glove that actually cleared the referee's 5 N*s.
                     "gap_first_den": mean_valid(
                         metrics.get("first_step", empty)
                     ),
-                    # The distance the points were actually scored from, as a
-                    # ratio (num/den, divided below). This is the readout for
-                    # ``official_point``'s ``pocket_bonus``: the price moves on
-                    # this number, so a run that collects the bonus without this
-                    # column moving is a run whose points were already being
-                    # scored inside the pocket and were simply underpriced
-                    # before.
-                    "point_gap_num": mean_valid(
-                        metrics.get("point_gap", empty)
-                    ),
-                    "point_count_den": mean_valid(
-                        metrics.get("point_count", empty)
-                    ),
                     # Distance each root has travelled since the reset placed
                     # it. Read the pair together: bench 0.00 + us 0.19 means we
-                    # retreated (a wall fixes it); bench 0.19 + us 0.19 means we
-                    # followed a shoved bench (a wall would punish the follow).
+                    # retreated; bench 0.19 + us 0.19 means we followed a shoved
+                    # bench. This is how a spawn is told apart from a retreat.
                     "slide_m": mean_valid(metrics.get("slide", empty)),
+                    "opponent_slide_m": mean_valid(
+                        self.env.metrics.get(mirror, {}).get("slide", empty)
+                    ),
                     "hit_ns": mean_valid(metrics.get("impulse", empty)),
                     "hit_max_ns": max_valid(metrics.get("impulse", empty)),
                     "punch_mps": mean_valid(metrics.get("punch_speed", empty)),
@@ -943,50 +839,25 @@ class OnPolicyRunner:
                     # same number and a fighter that leans 10 deg back half
                     # the time looks identical to a stable one.
                     "pitch_deg": mean_valid(metrics.get("pitch_deg", empty)),
-                    # The waist's share of that pitch, in radians, signed the
-                    # same way. ``pitch_deg`` alone cannot say whether a lean
-                    # was bought at the waist (free, keeps the ankles) or at
-                    # the pelvis (spends the push-off the recovery needs).
-                    "waist_pitch": mean_valid(metrics.get("waist_pitch", empty)),
-                    # Peak-to-peak over the last ~20 s. Means hide the whole
-                    # difference between a locked arm and a 227 ms piston, so
-                    # these two are the columns that say whether the copied
-                    # technique is actually happening.
-                    "elbow_swing": mean_valid(
-                        metrics.get("elbow_swing", empty)
+                    # Peak-to-peak over the last ~20 s, split by hand. Means
+                    # hide the whole difference between a locked arm and a 227
+                    # ms piston, so these are the columns that say whether the
+                    # copied technique is actually happening. Split because the
+                    # technique is two-armed: 755 throws 0.676 rad from the
+                    # left elbow and 0.533 from the right, so one averaged
+                    # column would read a one-armed fighter as a pass
+                    # (0.30-0.35). ``_l`` is the left joint throughout.
+                    "elbow_swing_l": mean_valid(
+                        metrics.get("elbow_swing_l", empty)
                     ),
-                    "shoulder_swing": mean_valid(
-                        metrics.get("shoulder_swing", empty)
+                    "elbow_swing_r": mean_valid(
+                        metrics.get("elbow_swing_r", empty)
                     ),
-                    # Signed sideways lean, and the reason it matters: the
-                    # reward's ``com_support`` charges an isotropic 0.22 m
-                    # radius, but a boxer's base is long front to back and
-                    # narrow side to side. ``stance_w`` is the lateral gap
-                    # between the ankles and ``dcm_lat_ratio`` measures the
-                    # lateral capture-point offset in half-widths of it -- at
-                    # 1.0 the body is over the edge of its own base, before
-                    # any shove arrives.
-                    "roll_deg": mean_valid(metrics.get("roll_deg", empty)),
-                    # Lateral gap and fore-aft stagger, both projected on the
-                    # fighter's own axes. Printed together because a single
-                    # ankle-gap number is ambiguous: 0.33 m is a wide stance
-                    # facing the opponent and a normal stagger facing sideways,
-                    # and the projection cannot be told apart from its mean.
-                    "stance_w_m": mean_valid(metrics.get("stance_w", empty)),
-                    "stance_d_m": mean_valid(metrics.get("stance_d", empty)),
-                    # The two inputs that decide whether ``low_forward_guard``
-                    # can pay at all. ``guard_fwd_m`` is the lagging glove's
-                    # lead over the own trunk (its payoff multiplier, 0.15 m
-                    # saturates); ``ankle_spare_rad`` is the push-off left in
-                    # the tighter ankle (its no-fall gate, 0.05 rad
-                    # saturates). A posture term that logs 0.000 while both
-                    # of these are healthy is a wiring bug; one that logs
-                    # 0.000 with ``ankle_spare_rad`` near 0 is the gate doing
-                    # its job. Without the pair the two are indistinguishable,
-                    # which cost two runs.
-                    "guard_fwd_m": mean_valid(metrics.get("guard_fwd", empty)),
-                    "ankle_spare_rad": mean_valid(
-                        metrics.get("ankle_spare", empty)
+                    "shoulder_swing_l": mean_valid(
+                        metrics.get("shoulder_swing_l", empty)
+                    ),
+                    "shoulder_swing_r": mean_valid(
+                        metrics.get("shoulder_swing_r", empty)
                     ),
                     # The same idea for ``press``. Its payoff is
                     # ``level x load`` summed over hands, so a run that logs
@@ -1013,60 +884,6 @@ class OnPolicyRunner:
                     "punch_stroke_m": mean_valid(
                         metrics.get("punch_stroke", empty)
                     ),
-                    "dcm_lat_m": mean_valid(metrics.get("dcm_lat", empty)),
-                    "dcm_fwd_m": mean_valid(metrics.get("dcm_fwd", empty)),
-                    # ``dcm_lat == com_lat + v_lat / omega``, so these four are
-                    # the same two numbers split into lean and motion. Read them
-                    # together: a lateral DCM of 0.14 m that is 0.10 m of roll
-                    # and 0.04 m of sideways drift is a stance problem, while
-                    # 0.05 and 0.09 is a stepping problem, and pricing the sum
-                    # is the only way to get both wrong at once.
-                    "com_lat_m": mean_valid(metrics.get("com_lat", empty)),
-                    "com_fwd_m": mean_valid(metrics.get("com_fwd", empty)),
-                    # Signed twin of the column above, over every step of the
-                    # round. A boxer's stance sits ahead of the ankle midpoint,
-                    # so the expected value is positive; it goes negative only
-                    # when the mass is genuinely behind the feet.
-                    "com_fwd_signed_m": mean_valid(
-                        metrics.get("com_fwd_signed", empty)
-                    ),
-                    "v_lat_mps": mean_valid(metrics.get("v_lat", empty)),
-                    "v_fwd_mps": mean_valid(metrics.get("v_fwd", empty)),
-                    "dcm_lat_ratio": mean_valid(
-                        metrics.get("dcm_lat_ratio", empty)
-                    ),
-                    # The mean ratio can be dragged up by the single-support
-                    # instants where the base is momentarily narrow, so the
-                    # median-ish read is the p90 of the same column.
-                    "dcm_lat_ratio_max": max_valid(
-                        metrics.get("dcm_lat_ratio_ok", empty)
-                    ),
-                    # Capture-point offset: com + com_vel / sqrt(g/h), from the
-                    # ankle midpoint. The mean says what the typical stance
-                    # costs, the max says whether the round ever got inside the
-                    # window where a fall is already decided. It is the only
-                    # logged quantity that leads the fall instead of following
-                    # it, so it is the one to price if it separates at all.
-                    "dcm_offset_m": mean_valid(metrics.get("dcm", empty)),
-                    "dcm_max_m": max_valid(metrics.get("dcm", empty)),
-                    # Firing rate of a candidate dead zone, over the steps that
-                    # are still standing. Read it before pricing anything: a
-                    # zone with a rate of a few per cent cannot teach, and one
-                    # with a rate of 30 per cent is a standing tax.
-                    "dcm_over_25_num": mean_valid(metrics.get("dcm_gt_25", empty)),
-                    "dcm_over_30_num": mean_valid(metrics.get("dcm_gt_30", empty)),
-                    # Both halves of the double-support lateral ratio. They have
-                    # to be forwarded here, not just divided below: a missing
-                    # key pops as 0.0 and 0/0 is swallowed by the guard, so a
-                    # forgotten forwarding reads as a clean 0.000 for a whole
-                    # run instead of failing.
-                    "dcm_ratio_ds_num": mean_valid(
-                        metrics.get("dcm_ratio_ds_num", empty)
-                    ),
-                    "double_support": mean_valid(
-                        metrics.get("double_support", empty)
-                    ),
-                    "dcm_alive_den": mean_valid(metrics.get("upright", empty)),
                     "opponent_pelvis_h": mean_valid(
                         self.env.metrics.get(mirror, {}).get(
                             "pelvis_h", empty
@@ -1077,23 +894,6 @@ class OnPolicyRunner:
                             "tilt_deg", empty
                         )
                     ),
-                    # Knee and hip angle, because pelvis height alone cannot
-                    # separate "the controller refused the offset" from "it
-                    # squatted and the pelvis number is real". A pelvis target
-                    # 0.12 m lower that lands as a 0.02 m drop shows up here as
-                    # a knee that barely moved; a real squat shows up as
-                    # ``knee`` rising away from NOMINAL_KNEE (0.669 rad) while
-                    # the pelvis falls.
-                    "knee": mean_valid(metrics.get("knee", empty)),
-                    "hip_pitch": mean_valid(metrics.get("hip_pitch", empty)),
-                    "opponent_knee": mean_valid(
-                        self.env.metrics.get(mirror, {}).get("knee", empty)
-                    ),
-                    "opponent_hip_pitch": mean_valid(
-                        self.env.metrics.get(mirror, {}).get(
-                            "hip_pitch", empty
-                        )
-                    ),
                     # How folded the elbows are, on ``press``'s own 0.35 ->
                     # 1.45 rad ramp. The fold factor is the one number in the
                     # table that cannot be reconstructed from any other
@@ -1101,21 +901,6 @@ class OnPolicyRunner:
                     # and a run that throws every punch from a locked elbow
                     # loses 65% of that income without moving either.
                     "elbow_flex": mean_valid(metrics.get("elbow_flex", empty)),
-                    "opponent_slide_m": mean_valid(
-                        self.env.metrics.get(mirror, {}).get("slide", empty)
-                    ),
-                    # Share of steps beyond the distance wall, so a wall that
-                    # is set too tight reads as a rate before it reads as a
-                    # collapse in contact time.
-                    "gap_over_wall": mean_valid(
-                        metrics.get("gap_over_wall", empty)
-                    ),
-                    # Where the wall actually stood during this update. An
-                    # annealed wall that has spent itself and a wall that never
-                    # moved read the same in ``gap_over_wall`` alone, and the
-                    # one number a reader needs to interpret a collapse in
-                    # contact time is the distance the policy was allowed.
-                    "gap_wall_m": getattr(self.env, "gap_wall", 0.0),
                     # The two halves of "did the sandbag actually punch". Both
                     # are absent from every run that had no scripted arm, so
                     # they read as a clean 0.000 rather than a missing column
@@ -1275,35 +1060,6 @@ class OnPolicyRunner:
             scaled[f"{role}/gap_first_m"] = (
                 first_num / first_den if first_den > 1e-9 else 0.0
             )
-            # Mean pelvis gap at the steps a point was scored on. Same division
-            # for the same reason: a column that is zero on every non-scoring
-            # step would otherwise average to "scoring gap x scoring rate",
-            # which reads as 0.02 m in a run that fights at 0.75 m.
-            point_num = scaled.pop(f"{role}/point_gap_num", 0.0)
-            point_den = scaled.pop(f"{role}/point_count_den", 0.0)
-            scaled[f"{role}/point_gap_m"] = (
-                point_num / point_den if point_den > 1e-9 else 0.0
-            )
-            # Firing rate of a candidate DCM dead zone, over the steps that are
-            # still standing. Counts are summed first and divided once, so the
-            # denominator is "standing world-steps" rather than "all
-            # world-steps": otherwise a run that falls more would report a
-            # lower firing rate for the same stance.
-            alive = scaled.pop(f"{role}/dcm_alive_den", 0.0)
-            for tag in ("25", "30"):
-                hits = scaled.pop(f"{role}/dcm_over_{tag}_num", 0.0)
-                scaled[f"{role}/dcm_frac_over_{tag}"] = (
-                    hits / alive if alive > 1e-9 else 0.0
-                )
-            # Same idea for the lateral ratio, but the denominator is the
-            # double-support steps: with one foot in the air the half-width it
-            # divides by is a single ankle, so the column would report the
-            # geometry of stepping rather than the geometry of leaning.
-            ds_ratio = scaled.pop(f"{role}/dcm_ratio_ds_num", 0.0)
-            ds_steps = scaled.pop(f"{role}/double_support", 0.0)
-            scaled[f"{role}/dcm_lat_ratio_ds"] = (
-                ds_ratio / ds_steps if ds_steps > 1e-9 else 0.0
-            )
             # Fraction of world-steps with a real contact (>0.5 N*s). Paired
             # with pts_round it gives the hit rate directly: one point per
             # how many touches.
@@ -1457,8 +1213,6 @@ class OnPolicyRunner:
                 # read twice under identical conditions.
                 "pelvis": 0.0,
                 "opp_pelvis": 0.0,
-                "knee": 0.0,
-                "opp_knee": 0.0,
                 # Pelvis height and knee angle describe the *stance*; they do
                 # not say whether the torso stayed inside the punch window.
                 # Tilt does: a crouch that leans forward moves the one
@@ -1518,7 +1272,6 @@ class OnPolicyRunner:
                 totals["impulse_n"] += float(hit.sum())
                 other = env.metrics.get(AGENTS[1], {})
                 totals["pelvis"] += float(metrics["pelvis_h"][valid].sum())
-                totals["knee"] += float(metrics["knee"][valid].sum())
                 if "tilt_deg" in metrics:
                     totals["tilt"] += float(
                         metrics["tilt_deg"][valid].sum()
@@ -1539,7 +1292,6 @@ class OnPolicyRunner:
                     totals["opp_pelvis"] += float(
                         other["pelvis_h"][valid].sum()
                     )
-                    totals["opp_knee"] += float(other["knee"][valid].sum())
                 if "tilt_deg" in other:
                     totals["opp_tilt"] += float(
                         other["tilt_deg"][valid].sum()
@@ -1602,8 +1354,6 @@ class OnPolicyRunner:
             # read both a lower pelvis and a larger knee on the opponent's row.
             "eval/pelvis_h": totals["pelvis"] / count,
             "eval/opponent_pelvis_h": totals["opp_pelvis"] / count,
-            "eval/knee": totals["knee"] / count,
-            "eval/opponent_knee": totals["opp_knee"] / count,
             # Chest tilt, both fighters. This is the column that separates
             # "the stance is low" from "the stance is low and leaning", and
             # only the second one takes the torso out of a horizontal
@@ -1689,9 +1439,9 @@ class OnPolicyRunner:
                 break
             started = time.monotonic()
             # A wall that tightens on its own has to move *before* the rollout
-            # it applies to, so ``ego/gap_wall_m`` on a row is the distance
-            # that row's steps were actually judged against -- not the one
-            # they will be judged against next.
+            # it applies to, so the wall on a row is the distance that row's
+            # steps were actually judged against -- not the one they will be
+            # judged against next.
             if hasattr(self.env, "anneal_gap_wall"):
                 self.env.anneal_gap_wall(self.iteration)
             try:

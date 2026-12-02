@@ -543,9 +543,9 @@ def main(argv=None):
         help=(
             "metres per update the wall tightens (0 = constant). 0.01 walks "
             "0.78 -> 0.60 in 18 updates, i.e. one stance adjustment per update; "
-            "read ego/gap_over_wall against it and halve the step if it stays "
-            "above 0.3, because that is the wall firing on more than the "
-            "transition rather than on the position."
+            "read ego/gap_m against it and halve the step if the round is "
+            "ending more than a second before the horizon, because that is the "
+            "wall firing on the position rather than on the transition."
         ),
     )
     parser.add_argument(

@@ -130,21 +130,46 @@ def terms(
         # puts a point at 3.8 and a ten-point round at +38, five times the
         # whole proximity budget, so the cheapest way to the ceiling is now to
         # score rather than to loiter.
+        #
+        # 420 from 190, because the fold factor below multiplies every point by
+        # 0.60-1.00 and the total paid out must not change with it: at the pose
+        # this run actually holds (pgap 0.672, ``elbow_flex`` 0.01) the old
+        # table paid 190 * (1 + 2.0 * 0.52) = 387.6 per point and the new one
+        # pays 420 * 1.52 * 0.604 = 385.6, i.e. -0.5%. Scale is invisible to a
+        # normalised advantage anyway; what is not invisible is the ratio to
+        # the other terms, and holding the realised price fixed holds all ten
+        # of those ratios where 4241-4300 left them. All the new money is the
+        # 38% a folded arm collects from the same station.
         (
             "official_point",
-            190.0,
+            420.0,
             rewards.rule_point_reward,
             dict(
                 asset_cfg=own,
                 # Priced on the event, not on the state: a point scored with the
-                # pelvises 0.60 m apart pays 3x, one scored at 0.75 m or further
+                # pelvises 0.60 m apart pays 2x, one scored at 0.75 m or further
                 # pays what it always did. This is the first term in the table
                 # that is a function of the distance *at the moment of scoring*
                 # rather than of the distance itself, which is why it cannot be
                 # outbid or farmed the way ``range`` was (22 a round, 2.4% of
                 # income, against 75 points a round for standing 7 cm further
                 # back -- see ``rule_point_reward`` for that arithmetic).
-                pocket_bonus=2.0,
+                #
+                # 2.0 -> 1.0 after run 4241-4300: at 2.0 the gap closed 7.3 cm
+                # and contact rose 13%, but the raw point rate did not move
+                # (0.21 vs 0.22) and 8.5 points per second of contact came back
+                # where 10.4 went in -- the arm was paid to lengthen, not to
+                # fold (``elbow_flex`` 0.14 -> 0.01). Half the bonus, and the
+                # fold gets the rest of it below.
+                pocket_bonus=1.0,
+                # 0.6 rather than the 0.35 ``press`` carries: a point scored on
+                # a locked arm still pays 60%, so the term cannot flip the sign
+                # of the exchange in one update and drive the policy off the
+                # station it just spent 51 updates finding. From the current
+                # station (0.672 m, fold 0.01) the factor is 0.92 of the face
+                # value of a point; at a 755-figured 0.60 m with a 0.6 fold it
+                # is 1.68, i.e. +83% for the same referee event.
+                fold_floor=0.6,
             ),
         ),
         # -140: 2.8/point against 3.8 paid for a point scored, i.e. the table

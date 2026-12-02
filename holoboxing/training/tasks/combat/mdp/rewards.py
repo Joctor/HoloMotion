@@ -1185,6 +1185,7 @@ def rule_point_reward(
     pocket_full_m: float = 0.60,
     pocket_zero_m: float = 0.75,
     pocket_bonus: float = 0.0,
+    fold_floor: float = 1.0,
 ) -> torch.Tensor:
     """Points awarded this step by the official impulse gate, priced by distance.
 
@@ -1225,16 +1226,47 @@ def rule_point_reward(
       nothing that already works gets cheaper, and every centimetre inward
       raises the price of the punch that is being thrown anyway.
 
-    ``pocket_bonus=0`` is the default, so every archived run keeps its exact
-    arithmetic.
+    **Run 4241-4300: the distance was bought, the score was not.** With
+    ``pocket_bonus=2.0`` the gap did what it was paid to do -- pelvis-to-pelvis
+    0.745 -> 0.672 m over 51 updates, still falling, and ``contact_frac``
+    0.244 -> 0.332, 13% above the 0.294 the run without the bonus settles at.
+    What did not move is the thing the money is denominated in: strip the
+    multiplier back out (``official_point`` 0.43 / 2.04) and the raw point
+    rate is 0.21, against the 0.22 it was before the bonus was switched on.
+    ``pts_round`` sat at 165-169 for forty updates while the run without the
+    bonus scored 179. The contact time gained and the conversion lost were the
+    same number: points per second of contact fell 10.4 -> 8.5.
+
+    The mechanism is one column, ``elbow_flex``. Closing that 7 cm did not
+    buy a station, it spent the arm's travel: 0.14 -> 0.01 on the 0 -> 1 ramp,
+    i.e. locked straight, while ``punch_mps`` fell 1.54 -> 1.37 and
+    ``press``'s fold factor bottomed out on its floor. A straight arm at 0.672
+    has no stroke left, so every "punch" is a lean and the referee's 5 N*s
+    gate opens less often per second of contact the closer we stand. That is
+    the opposite of 755: at 0.575 it keeps the elbow at 83 deg, so it holds
+    17 cm of stroke *inside* the arm and re-fires in place every 215 ms.
+
+    So the point price takes a second factor, the fold, and the pocket bonus
+    is halved rather than removed -- the distance is worth keeping, it just is
+    not worth buying at the price of the punch. ``fold_floor=1.0`` is the
+    default, so every archived run keeps its exact arithmetic.
     """
     points = env.scorer.step_points[_role(asset_cfg.name)]
-    if not pocket_bonus:
-        return points
-    gap = pelvis_gap(env, asset_cfg.name)
-    return points * (1.0 + pocket_bonus * pocket_weight(
-        gap, pocket_full_m, pocket_zero_m
-    ))
+    price = points
+    if pocket_bonus:
+        gap = pelvis_gap(env, asset_cfg.name)
+        price = price * (
+            1.0 + pocket_bonus * pocket_weight(gap, pocket_full_m, pocket_zero_m)
+        )
+    if fold_floor < 1.0:
+        # Mean over the two arms, not per hand: ``points`` is the pair's sum,
+        # so a multiplier above it has to be the pair's average fold, or one
+        # folded elbow beside one locked one would be paid as two folded.
+        price = price * (
+            fold_floor
+            + (1.0 - fold_floor) * elbow_flexion(env, asset_cfg.name).mean(-1)
+        )
+    return price
 
 
 def pocket_weight(

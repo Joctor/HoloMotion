@@ -28,7 +28,11 @@ from holoboxing.training.envs.nonfinite import (
 from holoboxing.training.envs.onnx_lower import OnnxLower
 from holoboxing.training.rsl_rl.algorithms.ppo import require_finite
 from holoboxing.training.rsl_rl.modules.amp import amp_frame
-from holoboxing.training.standing_reference import CrouchReference, JabReference
+from holoboxing.training.standing_reference import (
+    CrouchReference,
+    JabReference,
+    ReachTether,
+)
 from holoboxing.training.tasks.combat.config.sandbag import (
     AGENTS,
     BODY_NAMES,
@@ -207,6 +211,9 @@ class MujocoSandbagEnv:
         self_crouch=0.0,
         self_crouch_back=0.0,
         self_crouch_base=0.71,
+        self_reach=0.0,
+        self_reach_start=0.0,
+        self_reach_steps=0,
         push_scale=1.0,
         push_ramp=0,
         push_floor=0.5,
@@ -279,6 +286,26 @@ class MujocoSandbagEnv:
             if opponent_jab_period > 0.0
             else None
         )
+        # The wall on our own fist, for the reason the crouch clamp exists:
+        # 200 updates held contact at 0.285 while ``range`` paid for the last
+        # 15 cm and moved the stance 1.6 cm, because inside the run standing
+        # further away scores *more* (detrended corr(pts, gap) = +0.47). A
+        # weight pays for the basin the body stands in; a clamp on the
+        # reference is the only thing that has moved one here. Off by default
+        # (reach 0) so every archived checkpoint keeps the reference it was
+        # trained against.
+        self.self_reach = (
+            ReachTether(
+                self_reach,
+                worlds,
+                device,
+                role=0,
+                start=self_reach_start if self_reach_start > 0.0 else None,
+                steps=self_reach_steps,
+            )
+            if self_reach > 0.0
+            else None
+        )
         self.reference_overrides = tuple(
             item
             for item in (
@@ -292,6 +319,12 @@ class MujocoSandbagEnv:
                 # why their order does not matter -- only that both come after
                 # the hold.
                 self.opponent_jab,
+                # Our own wrist rows, so it can sit anywhere relative to the
+                # hold and the crouch (disjoint rows). Last because the wall
+                # has to be the final word on where the fist is allowed to be:
+                # anything that ran after it could put the glove back outside
+                # the wall and there would be no record of it.
+                self.self_reach,
             )
             if item is not None
         )

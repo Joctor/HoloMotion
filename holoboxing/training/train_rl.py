@@ -486,6 +486,47 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
+        "--self-reach",
+        type=float,
+        default=0.0,
+        help=(
+            "forbid our own reference wrists from travelling further than "
+            "this many metres from the opponent's pelvis along the line "
+            "between the fighters (0 = off). A wall, not a price: the glove "
+            "may come closer, may move laterally, may change height -- it may "
+            "not come back past it. This is the backswing half of the winner's "
+            "rhythm, and the reason it is a constraint rather than a reward is "
+            "that 200 updates of range money moved the stance 1.6 cm while "
+            "inside the run standing *further* away scored more (detrended "
+            "corr(pts, gap) = +0.47) -- a barrier between two basins cannot be "
+            "bought across. Read the delivered wall off ``eval/reach_m`` "
+            "(0.358 mean, 0.063 min in the run this was built for) and the "
+            "result off ``contact_frac`` (0.285): a fighter that cannot take a "
+            "32 cm backswing has to piston, and 200 ms of cooldown is then the "
+            "only limit on the score rate."
+        ),
+    )
+    parser.add_argument(
+        "--self-reach-start",
+        type=float,
+        default=0.0,
+        help=(
+            "the wall to start from, annealed to --self-reach over "
+            "--self-reach-steps (0 = start at the target). Must be looser "
+            "than the target: a wall that tightens is the useful direction."
+        ),
+    )
+    parser.add_argument(
+        "--self-reach-steps",
+        type=int,
+        default=0,
+        help=(
+            "control steps to anneal --self-reach-start into --self-reach "
+            "(0 = apply the target immediately). One control step is 20 ms, "
+            "so 400 is 8 s of simulation per world, i.e. a few updates."
+        ),
+    )
+    parser.add_argument(
         "--push-scale",
         type=float,
         default=1.0,
@@ -799,6 +840,29 @@ def main(argv=None):
         )
     if args.self_crouch_back and not args.self_crouch:
         parser.error("--self-crouch-back has no meaning without --self-crouch")
+    if not 0.0 <= args.self_reach <= 0.90:
+        parser.error(
+            "--self-reach must lie in [0, 0.90] m; 0.90 is looser than the "
+            "guard already sits at (i.e. off) and anything past it would be a "
+            "tether on nothing"
+        )
+    if args.self_reach and args.self_reach < 0.10:
+        parser.error(
+            "--self-reach under 0.10 m is inside the glove and would push it "
+            "through the trunk"
+        )
+    if args.self_reach_start and not args.self_reach:
+        parser.error(
+            "--self-reach-start has no meaning without --self-reach"
+        )
+    if args.self_reach_start and args.self_reach_start < args.self_reach:
+        parser.error(
+            f"--self-reach-start {args.self_reach_start} is already past "
+            f"--self-reach {args.self_reach}; the anneal would loosen the "
+            "wall, which is the direction no run has wanted"
+        )
+    if args.self_reach_steps < 0:
+        parser.error("--self-reach-steps must be >= 0 control steps")
     if not 0.0 <= args.push_scale <= 3.0:
         parser.error("--push-scale must lie in [0, 3]")
     if args.push_ramp < 0:

@@ -137,10 +137,7 @@ def train(args, config, *, time_budget=None):
         opponent_jab_reach=float(
             getattr(args, "opponent_jab_reach", 0.26) or 0.26
         ),
-        opponent_close=float(getattr(args, "opponent_close", 0.0) or 0.0),
-        opponent_close_speed=float(
-            getattr(args, "opponent_close_speed", 0.6) or 0.6
-        ),
+        spawn_gap=float(getattr(args, "spawn_gap", 0.0) or 0.0),
         self_crouch=float(getattr(args, "self_crouch", 0.0) or 0.0),
         self_crouch_back=float(
             getattr(args, "self_crouch_back", 0.0) or 0.0
@@ -239,18 +236,9 @@ def train(args, config, *, time_budget=None):
                     None if env.opponent_jab is None else env.opponent_jab.reach
                 ),
                 # The distance is the task, so it is logged beside the jab. A
-                # null here with --opponent-close on the command line means the
-                # flag never reached the environment.
-                "opponent_close": (
-                    None
-                    if env.opponent_close is None
-                    else env.opponent_close.target
-                ),
-                "opponent_close_speed": (
-                    None
-                    if env.opponent_close is None
-                    else env.opponent_close.speed
-                ),
+                # null here with --spawn-gap on the command line means the flag
+                # never reached the environment.
+                "spawn_gap": env.spawn_gap or None,
             }
         ),
         flush=True,
@@ -317,19 +305,10 @@ def train(args, config, *, time_budget=None):
                 balance_exponent=float(
                     getattr(args, "balance_exponent", 4.0) or 4.0
                 ),
-                # The closing bench is part of the task, not of the training
-                # schedule: a readout that lets the opponent stand at the
-                # spawn measures a fight nobody will be offered.
-                opponent_close=(
-                    0.0
-                    if env.opponent_close is None
-                    else env.opponent_close.target
-                ),
-                opponent_close_speed=(
-                    0.6
-                    if env.opponent_close is None
-                    else env.opponent_close.speed
-                ),
+                # Where the fight starts is part of the task, not of the
+                # training schedule: a readout that lets the opponent stand at
+                # the 2.0 m spawn measures a fight nobody will be offered.
+                spawn_gap=env.spawn_gap,
                 # The eval readout ignores rewards, but ``terms`` is still
                 # built every step, so it has to accept the same arguments.
                 shaping_scale=float(getattr(args, "shape_scale", 1.0)),

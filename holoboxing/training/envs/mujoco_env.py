@@ -29,7 +29,6 @@ from holoboxing.training.envs.onnx_lower import OnnxLower
 from holoboxing.training.rsl_rl.algorithms.ppo import require_finite
 from holoboxing.training.rsl_rl.modules.amp import amp_frame
 from holoboxing.training.standing_reference import (
-    ClosingReference,
     CrouchReference,
     JabReference,
 )
@@ -208,8 +207,7 @@ class MujocoSandbagEnv:
         opponent_crouch_base=0.71,
         opponent_jab_period=0.0,
         opponent_jab_reach=0.26,
-        opponent_close=0.0,
-        opponent_close_speed=0.6,
+        spawn_gap=0.0,
         self_crouch=0.0,
         self_crouch_back=0.0,
         self_crouch_base=0.71,
@@ -285,22 +283,46 @@ class MujocoSandbagEnv:
             if opponent_jab_period > 0.0
             else None
         )
-        # The bench walks in. Off by default (0.0) so every archived opponent
-        # keeps exactly the reference it was trained against; when it is on,
-        # the stand-off stops being a choice the policy can price its way out
-        # of. See ``ClosingReference`` for the replay table that made this the
-        # next single variable.
-        self.opponent_close = (
-            ClosingReference(
-                opponent_close,
-                worlds,
-                device,
-                role=1,
-                speed=opponent_close_speed,
-            )
-            if opponent_close > 0.0
-            else None
-        )
+        # Start the round at the distance the round is actually fought at.
+        # Off by default (0.0) so every archived run keeps the 2.0 m spawn it
+        # was trained from.
+        #
+        # This is a *placement*, not a motion: the two fighters are written
+        # 0.58 m apart in ``_reset`` and nothing moves afterwards. The first
+        # attempt put it in the reference instead -- a ``ClosingReference``
+        # (since deleted) that translated the opponent's five rows toward us
+        # every step -- and it flattened the sandbag in four updates
+        # (``opponent_pelvis_h`` 0.758 -> 0.10, ``tilt`` 5 deg -> 74 deg). The
+        # mechanism: the network is
+        # fed ``target = ref_pos - anchor``, so translating ``position`` while
+        # ``anchor`` stays put asks a *standing* tracker to slide its root
+        # 1.48 m at 0.6 m/s. It does not step, it leans, and then it falls.
+        #
+        # A reset shift has neither problem. ``WorldStandingReference`` decodes
+        # its pose from the live pelvis at reset and takes ``anchor`` from the
+        # same live root, so both move with the body and the observation the
+        # opponent controller sees is *identical* to the one at 2.0 m: it
+        # stands exactly as well, just closer. Nothing in the reward changes
+        # either -- the distance is not bought, it is given.
+        #
+        # Why this is the only lever left for ``contact_frac``: the metric is
+        # time with a hand on the plate, and ``press`` is a product
+        # (``level * load``) that is zero until contact exists, so no weight
+        # can pay for the time spent approaching. Only geometry can. At 0.746 m
+        # our arm is straight (``reach`` 0.44, elbow +16 deg) and a straight
+        # arm has no return stroke, which caps the duty cycle at 0.31; 755
+        # holds a 0.18 m slack elbow at 0.575 m and re-fires every 215 ms.
+        self.spawn_gap = float(spawn_gap)
+        if self.spawn_gap:
+            if not 0.30 <= self.spawn_gap <= 1.90:
+                raise ValueError(
+                    "spawn gap must lie in [0.30, 1.90] m: 0.30 is the fall "
+                    "line and 1.90 is inside the 2.0 m spawn, which would "
+                    "make the flag a no-op that reads as a mistake"
+                )
+            # Filled on the first reset, when ``self.physics`` exists: the
+            # torso/root offset is a property of the model, measured once.
+            self.spawn_correction = None
         self.reference_overrides = tuple(
             item
             for item in (
@@ -314,12 +336,6 @@ class MujocoSandbagEnv:
                 # why their order does not matter -- only that both come after
                 # the hold.
                 self.opponent_jab,
-                # After the jab, and it has to be: the closing shift is a
-                # whole-body translation of the same rows the hold rewrites,
-                # so anything applied before the hold is erased. It does not
-                # touch the wrist rows the jab owns, which is why those two
-                # can coexist in either order.
-                self.opponent_close,
             )
             if item is not None
         )
@@ -782,6 +798,53 @@ class MujocoSandbagEnv:
             for i, a in enumerate(AGENTS)
         }
 
+    @torch.no_grad()
+    def _place_opponent(self, ids, qpos):
+        """Put the opponent where the round is actually fought, once.
+
+        The metric this exists for is ``ego/gap_m``, the horizontal distance
+        between the two ``torso_link`` origins, so the placement has to be
+        expressed in the same units. ``_reset`` writes root qpos, and on this
+        robot ``torso_link`` sits 4 mm behind the pelvis root (measured through
+        the waist chain in the URDF), i.e. 8 mm across the pair. That constant
+        is read off the initial state once -- both fighters start from the same
+        joint vector, so it is exact at the spawn -- instead of paying a full
+        forward pass over every world on every reset just to measure 8 mm.
+
+        The line is taken from the live roots rather than from the x axis, so
+        the placement survives the reset yaw noise. It is applied *after* that
+        noise (see ``_reset``): 5 cm per fighter is a 10 cm spread, which is
+        wider than the 0.4-0.6 m band the winner fights in, so a placement
+        made before the noise would not be a placement at all.
+
+        Signed, not clamped at zero: noise can leave the pair closer than the
+        target and pushing back out is the same placement. Unlike the reference
+        walk this replaces, it cannot overshoot or oscillate -- it happens once,
+        between two control steps, and nothing moves afterwards.
+        """
+        if self.spawn_correction is None:
+            host = self.physics.host
+            torso = self.physics.initial.xpos[
+                [host.body("p1_torso_link").id, host.body("p2_torso_link").id],
+                :2,
+            ]
+            roots = self.physics.root_qi
+            root = np.stack(
+                [self.physics.initial.qpos[qi : qi + 2] for qi in roots]
+            )
+            self.spawn_correction = float(
+                np.linalg.norm(torso[0] - torso[1])
+                - np.linalg.norm(root[0] - root[1])
+            )
+        mine_at, theirs_at = self.physics.root_qi
+        mine = qpos[ids, mine_at : mine_at + 2]
+        qi = theirs_at
+        theirs = qpos[ids, qi : qi + 2]
+        delta = theirs - mine
+        gap = delta.norm(dim=-1).clamp_min(1e-6)
+        step = gap + self.spawn_correction - self.spawn_gap
+        qpos[ids, qi : qi + 2] = theirs - delta / gap[:, None] * step[:, None]
+
     def _reset(self, ids):
         self.physics.reset(ids)
         for override in self.reference_overrides:
@@ -825,6 +888,8 @@ class MujocoSandbagEnv:
             self.action_managers[agent].action[ids] = 0
             self.action_managers[agent].prev_action[ids] = 0
             self.controllers[agent].reset(ids)
+        if self.spawn_gap:
+            self._place_opponent(ids, qpos)
         reset_punch_state(self, ids)
         self.scorer.reset(ids)
         self.episode_length_buf[ids] = 0

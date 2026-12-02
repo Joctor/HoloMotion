@@ -389,34 +389,25 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
-        "--opponent-close",
+        "--spawn-gap",
         type=float,
         default=0.0,
         help=(
-            "pelvis distance, in metres, the sandbag walks in to and then "
-            "holds (0 = it stands where it spawned). In the 755 replay 93%% of "
+            "torso-to-torso distance, in metres, the two fighters are placed "
+            "at on every reset (0 = the 2.0 m spawn). In the 755 replay 93%% of "
             "the round was fought between 0.4 and 0.6 m and every point we "
             "scored came from a 0.86 m lunge: at 0.744 m our arm is straight "
             "and the only punch available is the flying cross, at 0.55 m it "
             "has to fold. Standing further away also *scores* more inside the "
             "run (detrended corr(pts, gap) = +0.47), so no weight could buy "
-            "the walk-in -- 200 updates of range shaping moved the stance "
-            "1.6 cm. Removing the choice is the remaining lever: the bench "
-            "follows, so retreating no longer buys distance. 0.56 is the "
-            "measured winner's median at contact (0.547)."
-        ),
-    )
-    parser.add_argument(
-        "--opponent-close-speed",
-        type=float,
-        default=0.6,
-        help=(
-            "metres per second the sandbag advances while it is further away "
-            "than --opponent-close. The advance per control step is capped by "
-            "this and by the remaining error, so it can neither jump nor "
-            "overshoot. 0.6 outruns a backpedal (the replay's loser retreated "
-            "at 0.29 m/s of |v|), which is the whole point: the closure is "
-            "what makes 0.55 m the only place to be."
+            "the approach -- 200 updates of range shaping moved the stance "
+            "1.6 cm -- and ``press`` is a product that pays nothing until "
+            "contact exists, so the time spent closing can never be bought. "
+            "Only geometry can put the body there. 0.58 is the winner's own "
+            "median at contact (0.547) plus a margin for the glove overlap. "
+            "This is a placement, not a motion: the reference is *not* "
+            "translated (that was tried: it asks a standing tracker to slide "
+            "its root and it falls over in four updates)."
         ),
     )
     parser.add_argument(
@@ -724,24 +715,18 @@ def main(argv=None):
                 "and a scripted arm on top of that is two controllers on one "
                 "joint"
             )
-    if args.opponent_close:
-        if not 0.30 <= args.opponent_close <= 1.20:
+    if args.spawn_gap:
+        if not 0.30 <= args.spawn_gap <= 1.90:
             parser.error(
-                "--opponent-close must lie in [0.30, 1.20] m: 0.30 is the "
-                "fall line and 1.20 is further apart than the spawn, which "
-                "would make the flag a no-op that reads as a mistake"
-            )
-        if not 0.0 < args.opponent_close_speed <= 1.5:
-            parser.error(
-                "--opponent-close-speed must lie in (0, 1.5] m/s: above that "
-                "the bench is charging the ego and the 20 ms step becomes a "
-                "shove the tracker cannot follow"
+                "--spawn-gap must lie in [0.30, 1.90] m: 0.30 is the fall "
+                "line and 1.90 is inside the 2.0 m spawn, which would make "
+                "the flag a no-op that reads as a mistake"
             )
         if args.training_mode != "standing":
             parser.error(
-                "--opponent-close requires --training-mode standing: in "
-                "selfplay the opponent's reference is its own policy output, "
-                "and translating it is two controllers on one root"
+                "--spawn-gap requires --training-mode standing: in selfplay "
+                "the opponent's start pose is its own policy output, and "
+                "writing its root at reset is not a placement of the drill"
             )
     if (
         args.opponent_crouch_mode == "clamp"

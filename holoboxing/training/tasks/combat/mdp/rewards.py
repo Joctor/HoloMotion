@@ -1413,6 +1413,7 @@ def press_reward(
     level_zero_m: float = 0.30,
     impulse_floor: float = 1.0,
     threshold: float = THRESHOLD_NS,
+    fold_floor: float = 1.0,
 ) -> torch.Tensor:
     """Pay for *holding* a level glove on the trunk, per hand.
 
@@ -1473,12 +1474,34 @@ def press_reward(
     200 ms cooldown per hand: the second glove is a whole second scoring
     channel, and blue 755 used it (269 left / 260 right against 73 / 119 for
     761, which is exactly the 2.75x points ratio).
+
+    A third multiplier, ``fold``, and why it is inside this term rather than
+    beside it. Run 68 closed the gap to 0.746 m and stopped -- the arm's own
+    length -- and the one variable the table never read is the elbow angle:
+    at 0.746 m a 600 N pulse scores ``level * load`` in full, i.e. the locked
+    one-shot is paid exactly what blue 755's 2.3 Hz re-fire is paid. Pricing
+    that separately, as a second copy of this product with weight 8.0, was a
+    mistake worth naming: the same glove on the same plate would have been
+    paid twice the moment it bent, which inflates the price of the thing that
+    already works instead of moving money onto the thing that does not.
+
+    So ``fold_floor`` splits the *existing* 8.0 instead of adding to it: a
+    straight-arm press keeps ``fold_floor`` of the money and a folded one keeps
+    all of it. 0.35 is chosen so the state the policy is in today is not
+    bankrupted -- run 68's contacts fold the elbow by 2.4% of the ramp, so
+    every contact step loses 62% of its press income and the gradient toward
+    the fold starts at 5.2 per second of contact, not at zero. Full money
+    requires the fold *and* the plate *and* the force, because this is still a
+    product: tucking the guard earns nothing.
     """
     level = press_level(env, asset_cfg.name, level_full_m, level_zero_m)
     window = env.scorer.impulse_of(_role(asset_cfg.name))
     span = max(threshold - impulse_floor, 1e-6)
     load = ((window - impulse_floor) / span).clamp(0.0, 1.0)
-    return (level * load).sum(dim=-1)
+    if fold_floor >= 1.0:
+        return (level * load).sum(dim=-1)
+    flex = elbow_flexion(env, asset_cfg.name)
+    return (level * load * (fold_floor + (1.0 - fold_floor) * flex)).sum(dim=-1)
 
 
 def elbow_flexion(
@@ -1493,9 +1516,10 @@ def elbow_flexion(
     table was a function of. Every term so far prices an *outcome* -- distance,
     height, impulse -- and the fighter can satisfy all three with a fully
     extended arm: at 0.746 m of chest gap a 0.75 m arm reaches the plate only
-    by locking the elbow, and a locked elbow still earns ``press`` in full
+    by locking the elbow, and a locked elbow used to earn ``press`` in full
     (``level`` 0.95, ``load`` 1.0 on a 600 N pulse). That is the losing
-    technique being paid the winner's money.
+    technique being paid the winner's money, and ``press``'s ``fold_floor`` is
+    the split that closes it.
 
     The two ramp ends are geometry, not taste. With a 0.28 m upper arm and a
     0.47 m forearm-plus-glove, the shoulder-to-glove length is
@@ -1512,52 +1536,6 @@ def elbow_flexion(
     return ((ego_agent.data.joint_pos[:, ids] - straight_rad) / span).clamp(
         0.0, 1.0
     )
-
-
-def fist_fold_reward(
-    env,
-    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-    level_full_m: float = 0.06,
-    level_zero_m: float = 0.30,
-    impulse_floor: float = 1.0,
-    threshold: float = THRESHOLD_NS,
-    straight_rad: float = 0.35,
-    folded_rad: float = 1.45,
-) -> torch.Tensor:
-    """``press`` money again, but only for a glove on the plate with a folded elbow.
-
-    Why this exists when the scoreboard already pays for contact: the deficit
-    is not the price of a contact-second. Run 68 (200 updates, press 8.0,
-    range 0.61) reached 157 points on 0.282 of contact and *stopped* -- at
-    4.6 points per contact-second against blue 755's 5.0. The rate was already
-    at parity; the shortfall was 3x the duration. And duration is not a price
-    the table can raise, because at 0.746 m of chest gap the arm only touches
-    fully extended, so a locked elbow can fire once and must then retract --
-    one pulse per cycle, ceiling 0.31 of duty. The winning 0.88 of duty needs
-    0.18 m of elbow slack, and no weight on ``press`` can buy slack it does
-    not ask for.
-
-    So this term prices the *mechanism* rather than the outcome. Elbow flexion
-    is a directly actuated joint: it has gradient at every state the policy
-    visits, including the 0.746 m one where a distance reward has none (moving
-    the chest 1 cm closer is a gait change; bending the elbow 2 deg is an
-    action). A folded elbow that is *not* on the plate earns nothing here,
-    because ``level * load`` still has to be non-zero -- so this cannot be
-    farmed by tucking the guard, and it cannot be farmed by leaning either.
-
-    Paid alongside ``press`` at the same weight, so the winning geometry is
-    worth exactly twice the extended one. That is the whole bet: the doubled
-    money is small next to a point (3.8), which is why this is a shove and not
-    a subsidy. Full money requires the fold *and* the plate; the fold without
-    plate contact is worth zero, and the plate contact without the fold is
-    worth what it was worth yesterday. Nothing in the table gets cheaper.
-    """
-    level = press_level(env, asset_cfg.name, level_full_m, level_zero_m)
-    window = env.scorer.impulse_of(_role(asset_cfg.name))
-    span = max(threshold - impulse_floor, 1e-6)
-    load = ((window - impulse_floor) / span).clamp(0.0, 1.0)
-    flex = elbow_flexion(env, asset_cfg.name, straight_rad, folded_rad)
-    return (level * load * flex).sum(dim=-1)
 
 
 def retract_after_score_reward(

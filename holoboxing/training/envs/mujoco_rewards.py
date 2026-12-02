@@ -409,37 +409,34 @@ def terms(
                 level_full_m=0.06,
                 level_zero_m=0.30,
                 impulse_floor=0.20,
+                fold_floor=0.35,
             ),
         ),
-        # The same money for the same glove, weighted by how folded the elbow
-        # is. Run 68 closed the gap to 0.746 m and stopped there -- exactly the
-        # arm's length, which is the tell: past it the arm cannot stay on the
-        # plate without a change of *technique*, not a change of distance, and
-        # ``press`` cannot tell the two apart. At 0.746 m a 600 N pulse still
-        # scores level 0.95 x load 1.0, i.e. the fully-extended one-shot is
-        # paid the same as blue 755's 2.3 Hz re-fire off a 0.18 m slack elbow.
-        # That is the last unpriced variable in the replay: distance and height
-        # and impulse are all in the table, elbow angle was not.
+        # ``fold_floor`` is a *split* of the 8.0 above, not a second payment of
+        # it. A folded elbow keeps the whole weight; a locked one keeps 35%.
+        # The first version of this put the same product in the table twice --
+        # ``press`` at 8.0 plus an elbow-weighted copy at 8.0 -- and that is
+        # only a price rise on the glove already on the plate: a folded press
+        # would have been paid 16/s while a straight one stayed at 8/s, i.e.
+        # the term would have doubled the money of the working behaviour
+        # instead of moving money off the failing one. One term, one weight,
+        # and the elbow decides how much of it a contact-second is worth.
         #
-        # Weight 8.0, equal to ``press``, so the winning geometry is worth 2x
-        # the losing one and nothing that already paid stops paying. Read on
-        # the elbow joint, which is directly actuated: unlike "step 1 cm
-        # closer", this has gradient in every state the policy already visits,
-        # so it does not need a lucky sample to start moving. It cannot be
-        # farmed by tucking the guard (``level * load`` still has to be
-        # non-zero) or by leaning (the fold is measured at the elbow, not at
-        # the chest).
-        (
-            "fist_fold",
-            8.0,
-            rewards.fist_fold_reward,
-            dict(
-                asset_cfg=own,
-                level_full_m=0.06,
-                level_zero_m=0.30,
-                impulse_floor=0.20,
-            ),
-        ),
+        # Why the elbow at all: run 68 closed the gap to 0.746 m and stopped
+        # there, exactly the arm's length. At 0.746 m a 600 N pulse scored
+        # level 0.95 x load 1.0 for a locked elbow -- the same money as blue
+        # 755's 2.3 Hz re-fire off a 0.18 m slack elbow. Distance, height and
+        # impulse were all in the table; elbow angle was not. Run 4241-4249
+        # measured the fold at 2.4% of its ramp on every paid contact, so 0.35
+        # costs the current technique 62% of its press income rather than all
+        # of it -- the policy keeps scoring at 0.746 m while the gradient
+        # (5.2/s of contact) points at the fold.
+        #
+        # It cannot be farmed by tucking the guard (``level * load`` still has
+        # to be non-zero) or by leaning (the fold is read at the elbow joint,
+        # not at the chest), and it is read on a directly actuated joint, so
+        # unlike "step 1 cm closer" it has gradient in every state the policy
+        # already visits.
         # Off. See ``retract_after_score_reward``: both winning opponents held
         # contact for 52 s and 23 s per hand and fell zero times, so "hold and
         # you fall" was a guess, and 25 was paying for the behaviour that lost

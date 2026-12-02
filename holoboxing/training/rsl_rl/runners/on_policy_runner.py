@@ -948,6 +948,16 @@ class OnPolicyRunner:
                     # was bought at the waist (free, keeps the ankles) or at
                     # the pelvis (spends the push-off the recovery needs).
                     "waist_pitch": mean_valid(metrics.get("waist_pitch", empty)),
+                    # Peak-to-peak over the last ~20 s. Means hide the whole
+                    # difference between a locked arm and a 227 ms piston, so
+                    # these two are the columns that say whether the copied
+                    # technique is actually happening.
+                    "elbow_swing": mean_valid(
+                        metrics.get("elbow_swing", empty)
+                    ),
+                    "shoulder_swing": mean_valid(
+                        metrics.get("shoulder_swing", empty)
+                    ),
                     # Signed sideways lean, and the reason it matters: the
                     # reward's ``com_support`` charges an isotropic 0.22 m
                     # radius, but a boxer's base is long front to back and

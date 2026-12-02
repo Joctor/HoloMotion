@@ -111,6 +111,24 @@ POSTURE_KNEE = (
     JOINT_NAMES.index("right_knee_joint"),
 )
 POSTURE_WAIST_PITCH = JOINT_NAMES.index("waist_pitch_joint")
+# Per-hand swing telemetry. A mean elbow angle cannot distinguish an arm held
+# at 20 deg from one sweeping 20 <-> 84 deg, and that difference is the whole
+# technique being copied: the replay's winner swings the elbow 0.54-0.68 rad
+# and the shoulder 0.96 rad inside a 227 ms cycle. These track a decaying
+# max/min envelope so one column answers "how far does it move", not "where
+# does it sit".
+POSTURE_ELBOW = (
+    JOINT_NAMES.index("left_elbow_joint"),
+    JOINT_NAMES.index("right_elbow_joint"),
+)
+POSTURE_SHOULDER_PITCH = (
+    JOINT_NAMES.index("left_shoulder_pitch_joint"),
+    JOINT_NAMES.index("right_shoulder_pitch_joint"),
+)
+# 0.999 per control step at 50 Hz is a 20 s memory: long enough to span many
+# 227 ms cycles, short enough that a posture change still shows up inside a
+# single 100-step evaluation window.
+SWING_DECAY = 0.999
 # Neutral stance is hip_pitch -0.312 rad / knee 0.669 rad (see NOMINAL), so a
 # learned ``hip_pitch`` rising toward 0 with ``knee`` falling toward 0 is the
 # fighter standing up relative to the pose it started from.
@@ -610,6 +628,23 @@ class MujocoSandbagEnv:
         self.previous_p = self.previous_q = self.history = None
         self.action_managers, self.controllers = {}, {}
         self.reward_terms, self.metrics = {}, {}
+        # Decaying envelopes for the two swing columns. Two tensors per agent
+        # and per joint group: (high, low) in the metric's own units. They are
+        # seeded from the first measured pose in ``_reset`` so a resumed run
+        # does not inherit the previous episode's swing.
+        self.swing = {
+            agent: {
+                "elbow": (
+                    torch.zeros(worlds, device=device),
+                    torch.zeros(worlds, device=device),
+                ),
+                "shoulder": (
+                    torch.zeros(worlds, device=device),
+                    torch.zeros(worlds, device=device),
+                ),
+            }
+            for agent in AGENTS
+        }
         session = OnnxLower(paths["lower_onnx"], worlds, device, directory)
         names = session.metadata["joint_names"].split(",")
         order = [names.index(n) for n in JOINT_NAMES]
@@ -1047,6 +1082,19 @@ class MujocoSandbagEnv:
             qpos[ids[:, None], self.physics.qi[role]] = joints.clamp(
                 limits[..., 0], limits[..., 1]
             )
+            elbow = qpos[
+                ids[:, None], self.physics.qi[role][list(POSTURE_ELBOW)]
+            ].mean(-1)
+            shoulder = qpos[
+                ids[:, None],
+                self.physics.qi[role][list(POSTURE_SHOULDER_PITCH)],
+            ].mean(-1)
+            self.swing[agent]["elbow"][0][ids] = (
+                (elbow - 0.35) / 1.10
+            ).clamp(0.0, 1.0)
+            self.swing[agent]["elbow"][1][ids] = self.swing[agent]["elbow"][0][ids]
+            self.swing[agent]["shoulder"][0][ids] = shoulder
+            self.swing[agent]["shoulder"][1][ids] = shoulder
             self.action_managers[agent].action[ids] = 0
             self.action_managers[agent].prev_action[ids] = 0
             self.controllers[agent].reset(ids)
@@ -1536,6 +1584,23 @@ class MujocoSandbagEnv:
             scored_now = self.scorer.step_points[index].float()
             pelvis = pelvis_gap(self, agent)
             posture = self._posture(agent)
+            # Swing envelopes. ``hi``/``lo`` first take the running extreme,
+            # then relax toward the present value at SWING_DECAY, so a metric
+            # reports the range over roughly the last 20 s rather than the
+            # range since the run started. Seeded in ``_reset``.
+            elbow = elbow_flexion(self, agent)
+            shoulder = self.scene[agent].data.joint_pos[
+                :, list(POSTURE_SHOULDER_PITCH)
+            ].mean(-1)
+            swing = {}
+            for name, value in (("elbow", elbow), ("shoulder", shoulder)):
+                high, low = self.swing[agent][name]
+                high = torch.maximum(high, value)
+                low = torch.minimum(low, value)
+                high = high + (1.0 - SWING_DECAY) * (value - high)
+                low = low + (1.0 - SWING_DECAY) * (value - low)
+                self.swing[agent][name] = (high, low)
+                swing[name] = high - low
             dcm = self._dcm_split(agent, posture["heading"])
             # ``low`` is a bool mask; PyTorch refuses ``1.0 - bool``. Build the
             # complement once, in the dtype of the numbers it multiplies, and
@@ -1669,6 +1734,13 @@ class MujocoSandbagEnv:
                 # which is the geometry of being hit rather than the average
                 # geometry of the round.
                 **posture,
+                # Range of motion over the last ~20 s, not the mean. A locked
+                # elbow and a 35 deg piston read the same ``elbow_flex``; these
+                # two columns are what separate "learned the technique" from
+                # "holding the pose". ``elbow`` shares the 0..1 units of
+                # ``elbow_flex``; ``shoulder`` is radians.
+                "elbow_swing": swing["elbow"],
+                "shoulder_swing": swing["shoulder"],
                 # Capture-point offset, m. Logged rather than priced for now:
                 # the dead zone has to be set from the distribution this
                 # policy actually produces, and the three previous attempts at

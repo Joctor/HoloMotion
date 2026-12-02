@@ -116,16 +116,6 @@ def announce_build():
         marker += "+range61"
     if "outer_sigma=0.20," in open(mujoco_rewards.__file__, encoding="utf-8").read():
         marker += "+outer20"
-    # The tether is not a reward term, so its failure is not a stale price but
-    # a stale *environment*: a process that imported ``mujoco_env`` before the
-    # class existed builds exactly the reference it always did, and every
-    # column then reads as "a constraint did nothing". Same test as above --
-    # ask the loaded module what it defines, not the command line what it
-    # asked for.
-    if "self.self_reach = (" in open(
-        mujoco_env.__file__, encoding="utf-8"
-    ).read():
-        marker += "+tether"
     print(f"[build] posture/press terms: {marker}")
     # The weights live in the table, not in the functions, so a stale table is
     # the failure this print is for: the reward would compute the new shape at
@@ -240,11 +230,6 @@ def train(args, config, *, time_budget=None):
         self_crouch_base=float(
             getattr(args, "self_crouch_base", 0.71) or 0.71
         ),
-        self_reach=float(getattr(args, "self_reach", 0.0) or 0.0),
-        self_reach_start=float(
-            getattr(args, "self_reach_start", 0.0) or 0.0
-        ),
-        self_reach_steps=int(getattr(args, "self_reach_steps", 0) or 0),
         push_scale=float(getattr(args, "push_scale", 1.0)),
         push_ramp=int(getattr(args, "push_ramp", 0) or 0),
         push_floor=float(getattr(args, "push_floor", 0.5)),
@@ -335,19 +320,6 @@ def train(args, config, *, time_budget=None):
                 "opponent_jab_reach": (
                     None if env.opponent_jab is None else env.opponent_jab.reach
                 ),
-                # The wall on our own fist. Printed for the same reason as the
-                # crouch: nothing downstream can recover it, and "the tether
-                # was on and the tracker refused it" versus "the flag was
-                # never set" are the same 0 in every metric column.
-                "self_reach": (
-                    None if env.self_reach is None else env.self_reach.target
-                ),
-                "self_reach_start": (
-                    None if env.self_reach is None else env.self_reach.start
-                ),
-                "self_reach_steps": (
-                    0 if env.self_reach is None else env.self_reach.steps
-                ),
             }
         ),
         flush=True,
@@ -397,18 +369,6 @@ def train(args, config, *, time_budget=None):
                 # is never varied between trainer and readout.
                 self_crouch_back=env.self_crouch.back,
                 self_crouch_base=env.self_crouch.base,
-                # The readout keeps the wall. A tether dropped only in the
-                # readout would measure a fighter that takes a 32 cm backswing
-                # the trained one cannot, i.e. a different task. It gets the
-                # *target*, not the anneal: an exam held at the wall the run is
-                # still tightening towards answers a different question every
-                # time it is taken.
-                self_reach=(
-                    env.self_reach.target if env.self_reach is not None else 0.0
-                ),
-                self_reach_start=(
-                    env.self_reach.target if env.self_reach is not None else 0.0
-                ),
                 # The readout keeps the shove level by default, so exchange
                 # stays on the same yardstick as every archived eval. Pass
                 # --eval-push-scale 0 to ask the narrower question: does the

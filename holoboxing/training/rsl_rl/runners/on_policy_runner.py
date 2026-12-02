@@ -989,6 +989,20 @@ class OnPolicyRunner:
                     # against the replay's 0.21 m.
                     "press_level": mean_valid(metrics.get("press_level", empty)),
                     "fist_gap_m": mean_valid(metrics.get("fist_gap", empty)),
+                    # The one column without which the stroke ramp in
+                    # ``punch_cycle`` cannot be set: it prices a travel that no
+                    # other reading carries (``reach_m`` is shoulder-to-plate
+                    # and says nothing about the excursion). Both constants of
+                    # that ramp were reasoned from the elbow geometry, so the
+                    # next run has to be able to answer "the ramp is too soft"
+                    # (stroke stuck at 0.33) against "it never travelled 0.33 to
+                    # begin with" (already 0.12). Read with ``punch_mps``: a
+                    # stroke that falls while the speed holds is the 755
+                    # mechanism, a stroke that falls while the speed falls is a
+                    # shorter, weaker poke.
+                    "punch_stroke_m": mean_valid(
+                        metrics.get("punch_stroke", empty)
+                    ),
                     "dcm_lat_m": mean_valid(metrics.get("dcm_lat", empty)),
                     "dcm_fwd_m": mean_valid(metrics.get("dcm_fwd", empty)),
                     # ``dcm_lat == com_lat + v_lat / omega``, so these four are

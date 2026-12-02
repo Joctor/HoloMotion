@@ -826,6 +826,37 @@ class OnPolicyRunner:
                     # fastest fist in m/s. 5 N*s is one point, so hit_max_ns
                     # above 1.0 means the arm has started to load at all.
                     "gap_m": mean_valid(metrics.get("gap", empty)),
+                    # The gap on the first step of each episode, as a ratio so
+                    # the write-once-and-mask construction survives the mean.
+                    # This is the only column that can prove a spawn landed:
+                    # ``gap_m`` averages the whole round, so a perfect 0.58 m
+                    # start that drifts to 0.77 m reads 0.68 -- which is
+                    # exactly the number that made run 4241-4244 look like the
+                    # placement had not run at all.
+                    "gap_first_num": mean_valid(
+                        metrics.get("gap_first", empty)
+                    ),
+                    "gap_first_den": mean_valid(
+                        metrics.get("first_step", empty)
+                    ),
+                    # The distance the points were actually scored from, as a
+                    # ratio (num/den, divided below). This is the readout for
+                    # ``official_point``'s ``pocket_bonus``: the price moves on
+                    # this number, so a run that collects the bonus without this
+                    # column moving is a run whose points were already being
+                    # scored inside the pocket and were simply underpriced
+                    # before.
+                    "point_gap_num": mean_valid(
+                        metrics.get("point_gap", empty)
+                    ),
+                    "point_count_den": mean_valid(
+                        metrics.get("point_count", empty)
+                    ),
+                    # Distance each root has travelled since the reset placed
+                    # it. Read the pair together: bench 0.00 + us 0.19 means we
+                    # retreated (a wall fixes it); bench 0.19 + us 0.19 means we
+                    # followed a shoved bench (a wall would punish the follow).
+                    "slide_m": mean_valid(metrics.get("slide", empty)),
                     "hit_ns": mean_valid(metrics.get("impulse", empty)),
                     "hit_max_ns": max_valid(metrics.get("impulse", empty)),
                     "punch_mps": mean_valid(metrics.get("punch_speed", empty)),
@@ -1039,6 +1070,28 @@ class OnPolicyRunner:
                             "hip_pitch", empty
                         )
                     ),
+                    # How folded the elbows are, on ``press``'s own 0.35 ->
+                    # 1.45 rad ramp. The fold factor is the one number in the
+                    # table that cannot be reconstructed from any other
+                    # column: ``press``'s income moves with level and load,
+                    # and a run that throws every punch from a locked elbow
+                    # loses 65% of that income without moving either.
+                    "elbow_flex": mean_valid(metrics.get("elbow_flex", empty)),
+                    "opponent_slide_m": mean_valid(
+                        self.env.metrics.get(mirror, {}).get("slide", empty)
+                    ),
+                    # Share of steps beyond the distance wall, so a wall that
+                    # is set too tight reads as a rate before it reads as a
+                    # collapse in contact time.
+                    "gap_over_wall": mean_valid(
+                        metrics.get("gap_over_wall", empty)
+                    ),
+                    # Where the wall actually stood during this update. An
+                    # annealed wall that has spent itself and a wall that never
+                    # moved read the same in ``gap_over_wall`` alone, and the
+                    # one number a reader needs to interpret a collapse in
+                    # contact time is the distance the policy was allowed.
+                    "gap_wall_m": getattr(self.env, "gap_wall", 0.0),
                     # The two halves of "did the sandbag actually punch". Both
                     # are absent from every run that had no scripted arm, so
                     # they read as a clean 0.000 rather than a missing column
@@ -1178,6 +1231,24 @@ class OnPolicyRunner:
             point_num = scaled.pop(f"{role}/point_impulse_num", 0.0)
             point_den = scaled.pop(f"{role}/point_impulse_den", 0.0)
             scaled[f"{role}/point_impulse_ns"] = (
+                point_num / point_den if point_den > 1e-9 else 0.0
+            )
+            # The delivered spawn: the gap on the first step of a round, over
+            # the count of those steps. Not a mean of the column, because the
+            # column is zero on the other 2 999 steps of every episode and a
+            # mean would divide the spawning distance by the round length.
+            first_num = scaled.pop(f"{role}/gap_first_num", 0.0)
+            first_den = scaled.pop(f"{role}/gap_first_den", 0.0)
+            scaled[f"{role}/gap_first_m"] = (
+                first_num / first_den if first_den > 1e-9 else 0.0
+            )
+            # Mean pelvis gap at the steps a point was scored on. Same division
+            # for the same reason: a column that is zero on every non-scoring
+            # step would otherwise average to "scoring gap x scoring rate",
+            # which reads as 0.02 m in a run that fights at 0.75 m.
+            point_num = scaled.pop(f"{role}/point_gap_num", 0.0)
+            point_den = scaled.pop(f"{role}/point_count_den", 0.0)
+            scaled[f"{role}/point_gap_m"] = (
                 point_num / point_den if point_den > 1e-9 else 0.0
             )
             # Firing rate of a candidate DCM dead zone, over the steps that are
@@ -1584,6 +1655,12 @@ class OnPolicyRunner:
             if time_budget is not None and time_budget.should_stop():
                 break
             started = time.monotonic()
+            # A wall that tightens on its own has to move *before* the rollout
+            # it applies to, so ``ego/gap_wall_m`` on a row is the distance
+            # that row's steps were actually judged against -- not the one
+            # they will be judged against next.
+            if hasattr(self.env, "anneal_gap_wall"):
+                self.env.anneal_gap_wall(self.iteration)
             try:
                 metrics = self.collect()
                 frozen = self.updates_done < self.critic_warmup

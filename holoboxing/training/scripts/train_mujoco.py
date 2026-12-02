@@ -138,6 +138,9 @@ def train(args, config, *, time_budget=None):
             getattr(args, "opponent_jab_reach", 0.26) or 0.26
         ),
         spawn_gap=float(getattr(args, "spawn_gap", 0.0) or 0.0),
+        gap_wall=float(getattr(args, "gap_wall", 0.0) or 0.0),
+        gap_wall_start=getattr(args, "gap_wall_start", None),
+        gap_wall_step=float(getattr(args, "gap_wall_step", 0.0) or 0.0),
         self_crouch=float(getattr(args, "self_crouch", 0.0) or 0.0),
         self_crouch_back=float(
             getattr(args, "self_crouch_back", 0.0) or 0.0
@@ -239,6 +242,13 @@ def train(args, config, *, time_budget=None):
                 # null here with --spawn-gap on the command line means the flag
                 # never reached the environment.
                 "spawn_gap": env.spawn_gap or None,
+                # Both ends of the schedule, because one number cannot say
+                # whether "the wall did nothing" means it was never set, it was
+                # set constant at the wrong place, or it was set to tighten and
+                # spent itself before the run got going.
+                "gap_wall": env.gap_wall_target or None,
+                "gap_wall_start": env.gap_wall_start or None,
+                "gap_wall_step": env.gap_wall_step or None,
             }
         ),
         flush=True,
@@ -309,6 +319,10 @@ def train(args, config, *, time_budget=None):
                 # training schedule: a readout that lets the opponent stand at
                 # the 2.0 m spawn measures a fight nobody will be offered.
                 spawn_gap=env.spawn_gap,
+                # The *final* wall, constant: a readout has to be measured
+                # against one rule, or ``eval/*`` at update 20 is not
+                # comparable with ``eval/*`` at update 40.
+                gap_wall=env.gap_wall_target,
                 # The eval readout ignores rewards, but ``terms`` is still
                 # built every step, so it has to accept the same arguments.
                 shaping_scale=float(getattr(args, "shape_scale", 1.0)),

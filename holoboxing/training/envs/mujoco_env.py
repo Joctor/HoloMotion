@@ -51,10 +51,12 @@ from holoboxing.training.tasks.combat.mdp.observations import (
 )
 from holoboxing.training.tasks.combat.mdp.rewards import (
     ankle_spare,
+    elbow_flexion,
     fist_torso_gap,
     guard_forward,
     hand_reach,
     press_level,
+    pelvis_gap,
     punch_speed,
     reset_punch_state,
     torso_gap,
@@ -121,6 +123,12 @@ NOMINAL_KNEE = NOMINAL[POSTURE_KNEE[0]]
 # window is 3 s (150 steps), so anything in between is time the referee is
 # still counting and the table was previously paying nothing for.
 RECOVERY_MIN_STEPS = 10
+
+# Steps beyond ``gap_wall`` before the round is ended, 50 = 1.0 s at the 50 Hz
+# control rate. A single step over the wall is a lunge or a shove; a second is
+# a position. Ten steps would let the policy spend a fifth of every round at
+# the old straight-arm station and still call it a round at 0.58 m.
+GAP_WALL_STEPS = 50
 
 CRITIC_BODIES = [
     "pelvis",
@@ -208,6 +216,9 @@ class MujocoSandbagEnv:
         opponent_jab_period=0.0,
         opponent_jab_reach=0.26,
         spawn_gap=0.0,
+        gap_wall=0.0,
+        gap_wall_start=None,
+        gap_wall_step=0.0,
         self_crouch=0.0,
         self_crouch_back=0.0,
         self_crouch_base=0.71,
@@ -323,6 +334,72 @@ class MujocoSandbagEnv:
             # Filled on the first reset, when ``self.physics`` exists: the
             # torso/root offset is a property of the model, measured once.
             self.spawn_correction = None
+        # Where the pair stands when the round starts, per role, in the same
+        # units as ``ego/gap_m``. Only the placement writes it; the two drift
+        # columns are read against it.
+        self.spawn_xy = torch.zeros((worlds, 2, 2), device=device)
+        # A placement is not a boundary. Run 4241-4244 put the pair at 0.58 m
+        # and the gap was back at 0.77 m inside four updates, with every
+        # geometry column (``reach`` 0.35, ``press_level`` 0.98, ``fist_gap``
+        # 0.037) identical to the run that never had a spawn at all -- i.e.
+        # the round slid back to the straight-arm station and the placement
+        # bought one episode's worth of it.
+        #
+        # ``gap_wall`` is the boundary: stay beyond this distance for a whole
+        # second and the round is over. A *boundary*, not a price -- the same
+        # class of object as the fall line, so it cannot be outbid by
+        # ``range`` or by any weight. 0 disables it, which is what every
+        # archived run has.
+        #
+        # It tightens on its own, because a wall is a cliff and the policy is
+        # not standing where the wall is. Run 4241-4264 (24 updates, spawn
+        # 0.58): the gap left 0.58 at 0.4 m/s inside the first update (round
+        # mean 0.678), settled at 0.750 by update 18, and paid for the 3 cm it
+        # gave back with ``ankle_spare`` 0.279 -> 0.118 -- i.e. it is within
+        # 1.6 deg of the ankle stop and the lean budget is spent. A wall at
+        # 0.70 against a 0.750 equilibrium would therefore end *every* episode
+        # about a second in, which prices the whole round at zero and leaves
+        # "stand still" as the only surviving action. Starting the wall 3 cm
+        # outside the current station and moving it 1 cm per update keeps it a
+        # nudge: the policy is always one stance adjustment away from
+        # compliant, and every episode still begins at ``spawn_gap``, so the
+        # band it must learn to fight in is the band it wakes up in.
+        self.gap_wall_target = float(gap_wall)
+        self.gap_wall_start = (
+            self.gap_wall_target
+            if gap_wall_start is None
+            else float(gap_wall_start)
+        )
+        self.gap_wall_step = float(gap_wall_step)
+        self.gap_wall = self.gap_wall_start
+        # Set on the first ``anneal_gap_wall`` call: the schedule is measured
+        # from this process's first update, never from an absolute iteration.
+        self.gap_wall_clock = None
+        if self.gap_wall:
+            if not 0.55 <= self.gap_wall_target <= 1.30:
+                raise ValueError(
+                    "gap wall must lie in [0.55, 1.30] m or be 0: below 0.55 "
+                    "the wall fires at the winner's own station and above "
+                    "1.30 it never fires"
+                )
+            if not self.gap_wall_target <= self.gap_wall_start <= 1.30:
+                raise ValueError(
+                    "gap wall start must lie between the target and 1.30 m: "
+                    "starting inside the target would tighten on the first "
+                    "update and starting past 1.30 means the wall never fires "
+                    "until the schedule has already spent itself"
+                )
+            if self.gap_wall_step < 0.0:
+                raise ValueError(
+                    "gap wall step is metres per update and cannot be "
+                    "negative: the wall only ever tightens"
+                )
+            if self.spawn_gap and self.gap_wall_target <= self.spawn_gap:
+                raise ValueError(
+                    "gap wall must be wider than the spawn gap, otherwise "
+                    "every round ends on its first step"
+                )
+        self.gap_over = torch.zeros(worlds, dtype=torch.long, device=device)
         self.reference_overrides = tuple(
             item
             for item in (
@@ -844,6 +921,42 @@ class MujocoSandbagEnv:
         gap = delta.norm(dim=-1).clamp_min(1e-6)
         step = gap + self.spawn_correction - self.spawn_gap
         qpos[ids, qi : qi + 2] = theirs - delta / gap[:, None] * step[:, None]
+        # Remember both stations, not just the target. ``gap_m`` alone cannot
+        # say *who* moved: a pair that separates because we backed off and a
+        # pair that separates because the bench was shoved out both read the
+        # same. These two columns do -- and that difference decides whether
+        # the fix is ``gap_wall`` (we retreat) or a bench that can step back
+        # in (it was pushed).
+        self.spawn_xy[ids, 0] = qpos[ids, mine_at : mine_at + 2]
+        self.spawn_xy[ids, 1] = qpos[ids, qi : qi + 2]
+
+    def anneal_gap_wall(self, iteration):
+        """Tighten the wall by ``gap_wall_step`` per update, down to the target.
+
+        Called by the runner once per update. In the environment rather than in
+        the runner because the wall and its schedule are one object: a reader
+        who finds ``gap_wall`` must be able to find the rule that moves it in
+        the same file, and a schedule written in the loop that also owns the
+        pool and the evaluator would be four floors away from the thing it
+        changes.
+
+        The clock starts at the first call, not at ``iteration == 0``. Every
+        run of this project is a resume (`--resume model_4264`), so an absolute
+        iteration would put ``start - step * 4264`` deep below the target on
+        the very first update and the schedule would be over before the run
+        began -- a constant wall at the destination, which is the cliff this
+        whole design exists to avoid.
+        """
+        if not self.gap_wall_step:
+            return self.gap_wall
+        if self.gap_wall_clock is None:
+            self.gap_wall_clock = int(iteration)
+        elapsed = max(0, int(iteration) - self.gap_wall_clock)
+        self.gap_wall = max(
+            self.gap_wall_target,
+            self.gap_wall_start - self.gap_wall_step * elapsed,
+        )
+        return self.gap_wall
 
     def _reset(self, ids):
         self.physics.reset(ids)
@@ -890,6 +1003,7 @@ class MujocoSandbagEnv:
             self.controllers[agent].reset(ids)
         if self.spawn_gap:
             self._place_opponent(ids, qpos)
+        self.gap_over[ids] = 0
         reset_punch_state(self, ids)
         self.scorer.reset(ids)
         self.episode_length_buf[ids] = 0
@@ -1311,7 +1425,24 @@ class MujocoSandbagEnv:
         terminated = {
             agent: fallen[:, role] for role, agent in enumerate(AGENTS)
         }
-        terminal = fallen.any(dim=1)
+        # The distance wall. Read here rather than inside a reward term because
+        # it is not a price: a round fought at 0.77 m is not the round being
+        # trained, and no weight can outbid a round that no longer happens.
+        # ``self.gap_over`` is the dwell counter -- it resets the moment the
+        # pair comes back inside, so a lunge out and back costs nothing.
+        if self.gap_wall:
+            walled = torso_gap(self, AGENTS[0]) > self.gap_wall
+            self.gap_over = torch.where(
+                walled, self.gap_over + 1, torch.zeros_like(self.gap_over)
+            )
+        else:
+            walled = torch.zeros_like(low[:, 0])
+            self.gap_over.zero_()
+        over_wall = self.gap_over >= GAP_WALL_STEPS
+        if bool(over_wall.any()):
+            for agent in AGENTS:
+                terminated[agent] = terminated[agent] | over_wall
+        terminal = fallen.any(dim=1) | over_wall
         timeout = self.episode_length_buf >= self.max_episode_length
         done = terminal | timeout
         # The denominator, taken before ``invalid`` is folded in: a world is
@@ -1323,8 +1454,10 @@ class MujocoSandbagEnv:
         # Read by ``match_bonus_reward``. It lives on the environment because a
         # reward term only receives ``env``, and it is overwritten on every
         # step rather than set once, so a stale value cannot pay the same
-        # round's result twice.
-        self.round_over.copy_(done.to(torch.float32))
+        # round's result twice. A wall-ended round is excluded: the score at
+        # the moment the pair separated is not a result, and paying it would
+        # put a coin flip on the way out of the round.
+        self.round_over.copy_((done & ~over_wall).to(torch.float32))
         rewards, infos = {}, {}
         for index, (role, agent) in enumerate(zip(ROLES, AGENTS, strict=True)):
             self.reward_terms[agent] = {
@@ -1348,7 +1481,11 @@ class MujocoSandbagEnv:
             )
             infos[f"terminal_critic_{role}"] = self._critic(agent)
             gap = torso_gap(self, agent)
+            # ``qpos`` slice of this fighter's root, for the drift column.
+            mine_at = self.physics.root_qi[index]
             conceded = self.scorer.step_points[1 - index].float()
+            scored_now = self.scorer.step_points[index].float()
+            pelvis = pelvis_gap(self, agent)
             posture = self._posture(agent)
             dcm = self._dcm_split(agent, posture["heading"])
             # ``low`` is a bool mask; PyTorch refuses ``1.0 - bool``. Build the
@@ -1364,6 +1501,27 @@ class MujocoSandbagEnv:
                 # box at all: how far apart the torsos are, and how hard the
                 # best hand hit this step. Impulse is N*s, so 5.0 == one point.
                 "gap": gap,
+                # The gap on the first step of the episode, and a mask that
+                # says which steps those were. Together they are one number --
+                # the delivered spawn -- because a raw mean over 3000 steps of
+                # a value that is only written once is the spawn divided by
+                # the episode length. This is the only column that can prove
+                # the placement landed; ``gap_m`` is an average over the whole
+                # round and would read 0.68 for a perfect 0.58 start.
+                "gap_first": gap * (self.episode_length_buf == 1).to(gap.dtype),
+                "first_step": (self.episode_length_buf == 1).to(gap.dtype),
+                # Distance at the moment a point is scored -- the quantity
+                # ``official_point``'s ``pocket_bonus`` is a function of, and
+                # the only column that can show the policy moving into the
+                # pocket rather than being placed there. Pelvis-to-pelvis, the
+                # same axis the 755 replay was binned on, and the one a lean
+                # cannot shorten: ``gap_m`` is torso-to-torso and would fall
+                # 13 cm on a waist pitch alone. Written as num/den because the
+                # quantity only exists on the ~0.2% of steps that score, and a
+                # plain mean of a column that is zero everywhere else is the
+                # scoring gap multiplied by the scoring rate.
+                "point_gap": pelvis * scored_now,
+                "point_count": scored_now,
                 "impulse": self.scorer.peak_impulse(index),
                 # Wrist speed towards the opponent torso, m/s. Impulse alone
                 # cannot separate "missed" from "did not throw", and the two
@@ -1528,6 +1686,31 @@ class MujocoSandbagEnv:
                 "impulse_r": self.scorer.impulse_of(index)[:, 1],
                 "scored_l": self.scorer.scored[:, index, 0].float(),
                 "scored_r": self.scorer.scored[:, index, 1].float(),
+                # How folded the elbows actually are, on the same 0.35 -> 1.45
+                # rad ramp ``press``'s ``fold_floor`` is priced on, averaged
+                # over the two arms. Without it the fold thesis is unfalsifi-
+                # able: a run can lose all of ``press``'s fold factor -- i.e.
+                # throw every punch from a locked elbow -- and every column in
+                # the log reads exactly the same as a run that folded.
+                "elbow_flex": elbow_flexion(self, agent).mean(-1),
+                # Distance each root has travelled from where the reset put it.
+                # The two together answer what ``gap_m`` cannot: a pair that
+                # separates because we stepped back and a pair that separates
+                # because the bench was shoved out read identically on the gap
+                # and need opposite fixes.
+                **(
+                    {
+                        "slide": (
+                            wp.to_torch(self.physics.data.qpos)[
+                                :, mine_at : mine_at + 2
+                            ]
+                            - self.spawn_xy[:, index]
+                        ).norm(dim=-1),
+                    }
+                    if self.spawn_gap
+                    else {}
+                ),
+                "gap_over_wall": walled.float(),
             }
         self._record_lead_window()
         invalid = self._nonfinite_worlds(

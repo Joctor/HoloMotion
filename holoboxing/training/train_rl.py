@@ -411,6 +411,61 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
+        "--gap-wall",
+        type=float,
+        default=0.0,
+        help=(
+            "torso distance, in metres, beyond which a round is over (0 = off)."
+            " A spawn is a placement, not a boundary: run 4241-4264 started the "
+            "pair at 0.58 m, was back at 0.678 m by the end of the first update "
+            "(0.4 m/s of retreat) and settled at 0.750 m by update 18, with "
+            "reach, press_level and fist_gap identical to the run that never had "
+            "a spawn at all -- the policy simply re-opened the distance it was "
+            "trained to hold, and paid for the 3 cm it gave back by draining "
+            "ankle_spare 0.279 -> 0.118. No weight can outbid that, because a "
+            "round fought at 0.75 m is not the round being trained. This wall "
+            "is the same kind of object as the fall line: stay beyond it for a "
+            "second and the episode ends. This is the *final* distance; pair it "
+            "with --gap-wall-start to anneal down to it. 0.60 is the "
+            "recommendation: it is the measured winner's station and 15 cm "
+            "inside the arm's own length (0.746), so it cannot be satisfied by "
+            "standing where the policy already stands. Read ego/gap_first_m and "
+            "ego/slide_m / ego/opponent_slide_m on the first update: if the "
+            "bench is the one that moved, the wall is punishing a shove rather "
+            "than a retreat."
+        ),
+    )
+    parser.add_argument(
+        "--gap-wall-start",
+        type=float,
+        default=None,
+        help=(
+            "distance, in metres, the wall begins at before tightening toward "
+            "--gap-wall (default = --gap-wall, i.e. a constant wall). A wall is "
+            "a cliff and the policy is not standing where the wall is: at the "
+            "0.750 m equilibrium a constant 0.70 m wall would end every episode "
+            "about a second in, which prices the whole round at zero and leaves "
+            "'stand still' as the only surviving action. Starting 3 cm outside "
+            "the current station keeps it a nudge -- the policy is always one "
+            "stance adjustment away from compliant -- while every episode still "
+            "begins at --spawn-gap, so the band it has to learn to fight in is "
+            "the band it wakes up in. 0.78 is the recommendation for a 0.750 m "
+            "policy."
+        ),
+    )
+    parser.add_argument(
+        "--gap-wall-step",
+        type=float,
+        default=0.0,
+        help=(
+            "metres per update the wall tightens (0 = constant). 0.01 walks "
+            "0.78 -> 0.60 in 18 updates, i.e. one stance adjustment per update; "
+            "read ego/gap_over_wall against it and halve the step if it stays "
+            "above 0.3, because that is the wall firing on more than the "
+            "transition rather than on the position."
+        ),
+    )
+    parser.add_argument(
         "--opponent-jab-reach",
         type=float,
         default=0.26,
@@ -728,6 +783,44 @@ def main(argv=None):
                 "the opponent's start pose is its own policy output, and "
                 "writing its root at reset is not a placement of the drill"
             )
+    if args.gap_wall:
+        if not 0.55 <= args.gap_wall <= 1.30:
+            parser.error(
+                "--gap-wall must lie in [0.55, 1.30] m or be 0: below 0.55 it "
+                "fires at the winner's own station and above 1.30 it never "
+                "fires"
+            )
+        if args.spawn_gap and args.gap_wall <= args.spawn_gap:
+            parser.error(
+                "--gap-wall must be wider than --spawn-gap, otherwise every "
+                "round ends on its first step"
+            )
+        if args.gap_wall_start is None:
+            args.gap_wall_start = args.gap_wall
+        if not args.gap_wall <= args.gap_wall_start <= 1.30:
+            parser.error(
+                "--gap-wall-start must lie between --gap-wall and 1.30 m: "
+                "starting inside the target would tighten on the first "
+                "update, and starting past 1.30 means the wall never fires "
+                "until the schedule has already spent itself"
+            )
+        if args.gap_wall_step < 0.0:
+            parser.error(
+                "--gap-wall-step is metres per update and cannot be "
+                "negative: the wall only ever tightens"
+            )
+        if args.training_mode != "standing":
+            parser.error(
+                "--gap-wall requires --training-mode standing: in selfplay "
+                "the distance is the opponent's own choice, and ending the "
+                "round for it is a rule neither fighter was trained under"
+            )
+    elif args.gap_wall_start is not None or args.gap_wall_step:
+        parser.error(
+            "--gap-wall-start / --gap-wall-step without --gap-wall would "
+            "tighten a wall that is switched off, i.e. a curve on a chart "
+            "that changes nothing"
+        )
     if (
         args.opponent_crouch_mode == "clamp"
         and args.opponent_crouch

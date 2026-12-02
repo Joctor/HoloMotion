@@ -1180,10 +1180,93 @@ def _role(agent: str) -> int:
 
 
 def rule_point_reward(
-    env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
+    env,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    pocket_full_m: float = 0.60,
+    pocket_zero_m: float = 0.75,
+    pocket_bonus: float = 0.0,
 ) -> torch.Tensor:
-    """Points awarded this step by the official impulse gate."""
-    return env.scorer.step_points[_role(asset_cfg.name)]
+    """Points awarded this step by the official impulse gate, priced by distance.
+
+    Blue 755 does not approach the plate -- it *lives* at 0.575 m (pelvis to
+    pelvis) and fires from there every 215 ms. Ours lives at 0.750 m, which is
+    the arm's own length: at that gap a straight elbow reaches the plate only
+    by locking, a locked elbow has no return stroke, and the duty cycle is
+    therefore capped at 0.31. Run 4241-4264 shows exactly that equilibrium
+    surviving even a 0.58 m placement: the pair left the spawn at 0.4 m/s and
+    was back at 0.750 m by update 18, paying for the 3 cm it kept with
+    ``ankle_spare`` 0.279 -> 0.118.
+
+    It is an *economic* choice, and the numbers say why. From 0.678 m (the round
+    mean of the first update) it scored 100 points; from 0.750 m it scored 175.
+    Standing further away is worth 75 points a round, and the only term that
+    rewarded the distance itself was ``range`` -- 22 points, 2.4% of income,
+    outbid 8:1. That is why 200 updates of range shaping moved the stance 1.6 cm.
+
+    So the distance gets priced the one way it cannot be dodged: **on the event
+    that the distance is supposed to produce.** A point scored with the pelvises
+    0.60 m apart pays ``1 + pocket_bonus``; one scored at 0.75 m or further
+    pays exactly what it always paid. Three properties follow, and they are the
+    reason this is not another ``range``:
+
+    * **It cannot be farmed by loitering.** It is a multiplier on points, and a
+      point needs 5 N*s inside 20 ms. A glove parked 6 cm in front of the chest
+      earns nothing, so the product structure ``press`` was built around is
+      untouched.
+    * **It is measured pelvis-to-pelvis, not chest-to-chest.** ``gap_m`` is
+      torso-to-torso, and a torso can be moved 13 cm forward by pitching the
+      waist -- which is exactly what this policy already does (``pitch_deg``
+      31, ``ankle_spare`` 0.118). Pricing the torso gap would pay for leaning;
+      the pelvis only moves by stepping. It is also the axis the replay was
+      binned on (93% of that round was fought at 0.4-0.6 m pelvis-to-pelvis),
+      so 0.60 here is the same 0.60 the winner was measured at.
+    * **It has margin over the status quo at every point of the ramp.** The
+      ramp starts exactly at the current station (0.75 -> zero bonus), so
+      nothing that already works gets cheaper, and every centimetre inward
+      raises the price of the punch that is being thrown anyway.
+
+    ``pocket_bonus=0`` is the default, so every archived run keeps its exact
+    arithmetic.
+    """
+    points = env.scorer.step_points[_role(asset_cfg.name)]
+    if not pocket_bonus:
+        return points
+    gap = pelvis_gap(env, asset_cfg.name)
+    return points * (1.0 + pocket_bonus * pocket_weight(
+        gap, pocket_full_m, pocket_zero_m
+    ))
+
+
+def pocket_weight(
+    gap: torch.Tensor, full_m: float = 0.60, zero_m: float = 0.75
+) -> torch.Tensor:
+    """Where a gap sits on the 0.60 m -> 0.75 m price ramp, in [0, 1].
+
+    One function, so the reward and the diagnostic column cannot disagree about
+    what "inside the pocket" means. Full at ``full_m`` (the winner's station),
+    zero at ``zero_m`` (ours), linear between: the gradient exists all the way
+    from where the policy stands today to where it has to end up, which is the
+    one thing ``range``'s Cauchy well at 0.61 never had.
+    """
+    span = max(zero_m - full_m, 1e-6)
+    return ((zero_m - gap) / span).clamp(0.0, 1.0)
+
+
+def pelvis_gap(env, agent: str) -> torch.Tensor:
+    """Horizontal pelvis-to-pelvis distance, metres.
+
+    The distance that only a footstep changes. ``torso_gap`` is the distance a
+    punch has to cross, but it is also the distance a waist pitch shortens, and
+    this body already leans 31 deg to shorten it -- a reward written on the
+    torso gap pays for exactly the lean that just drained the ankle.
+    """
+    ego_agent = env.scene[agent]
+    opponent_agent = env.get_opponent(agent)
+    pelvis_idx = ego_agent.body_names.index("pelvis")
+    return (
+        ego_agent.data.body_pos_w[:, pelvis_idx, :2]
+        - opponent_agent.data.body_pos_w[:, pelvis_idx, :2]
+    ).norm(dim=-1)
 
 
 def taken_point_penalty(

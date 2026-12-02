@@ -134,7 +134,18 @@ def terms(
             "official_point",
             190.0,
             rewards.rule_point_reward,
-            dict(asset_cfg=own),
+            dict(
+                asset_cfg=own,
+                # Priced on the event, not on the state: a point scored with the
+                # pelvises 0.60 m apart pays 3x, one scored at 0.75 m or further
+                # pays what it always did. This is the first term in the table
+                # that is a function of the distance *at the moment of scoring*
+                # rather than of the distance itself, which is why it cannot be
+                # outbid or farmed the way ``range`` was (22 a round, 2.4% of
+                # income, against 75 points a round for standing 7 cm further
+                # back -- see ``rule_point_reward`` for that arithmetic).
+                pocket_bonus=2.0,
+            ),
         ),
         # -140: 2.8/point against 3.8 paid for a point scored, i.e. the table
         # breaks even when the exchange runs at 1:1.357 (0.737). Five prices

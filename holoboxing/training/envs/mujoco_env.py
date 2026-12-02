@@ -1610,14 +1610,19 @@ class MujocoSandbagEnv:
             swing = {}
             for name, value in (("elbow", elbow), ("shoulder", shoulder)):
                 for side, column in (("l", 0), ("r", 1)):
-                    high, low = self.swing[agent][f"{name}_{side}"]
+                    # ``hi``/``lo``, not ``high``/``low``: this method already
+                    # has a ``low`` -- the per-world fall mask -- and reusing
+                    # the name here silently replaced it with a [worlds]
+                    # envelope, which only surfaced twenty lines later as
+                    # "too many indices for tensor of dimension 1".
+                    hi, lo = self.swing[agent][f"{name}_{side}"]
                     present = value[:, column]
-                    high = torch.maximum(high, present)
-                    low = torch.minimum(low, present)
-                    high = high + (1.0 - SWING_DECAY) * (present - high)
-                    low = low + (1.0 - SWING_DECAY) * (present - low)
-                    self.swing[agent][f"{name}_{side}"] = (high, low)
-                    swing[f"{name}_{side}"] = high - low
+                    hi = torch.maximum(hi, present)
+                    lo = torch.minimum(lo, present)
+                    hi = hi + (1.0 - SWING_DECAY) * (present - hi)
+                    lo = lo + (1.0 - SWING_DECAY) * (present - lo)
+                    self.swing[agent][f"{name}_{side}"] = (hi, lo)
+                    swing[f"{name}_{side}"] = hi - lo
             dcm = self._dcm_split(agent, posture["heading"])
             # ``low`` is a bool mask; PyTorch refuses ``1.0 - bool``. Build the
             # complement once, in the dtype of the numbers it multiplies, and

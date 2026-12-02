@@ -422,8 +422,11 @@ class JabReference:
     """
 
     # Time budget of one punch, in seconds: out, at full extension, back.
-    # Fixed in code rather than exposed, because they are what a boxing jab
-    # is, not knobs -- the period is the knob, and it has to fit them.
+    # These are the sandbag's defaults, not its contract, and they are the
+    # class attribute so that ``extend=None`` reads as "the sandbag's own
+    # punch" rather than as a number typed twice. A role that has to throw a
+    # 227 ms punch cannot use them: the recovery leg alone (0.34 s) is longer
+    # than the whole winner's cycle, which is why role 0 passes its own.
     EXTEND = 0.18
     HOLD = 0.04
     RETRACT = 0.34
@@ -437,10 +440,31 @@ class JabReference:
         role=1,
         period,
         reach,
+        extend=None,
+        hold=None,
+        retract=None,
         dt=0.02,
     ):
         if role not in (0, 1) or type(num_envs) is not int or num_envs < 1:
             raise ValueError("Invalid jab role or environment count")
+        # Per-instance phase lengths. ``None`` keeps the class constant, so
+        # every sandbag run keeps the contract its own test pins (0.18 /
+        # 0.04 / 0.34). The override exists for role 0, where the same
+        # primitive is not a perturbation but the technique itself: 755's
+        # cycle is 0.227 s and a 0.56 s primitive cannot be asked for it.
+        # The shapes stay qualitatively the same -- accelerate, touch,
+        # recover -- but the recovery leg is what carries most of the time
+        # in the sandbag's version (0.34 of 0.56), and that is the leg a
+        # 227 ms punch has no room for.
+        self.EXTEND = float(self.EXTEND if extend is None else extend)
+        self.HOLD = float(self.HOLD if hold is None else hold)
+        self.RETRACT = float(self.RETRACT if retract is None else retract)
+        if min(self.EXTEND, self.HOLD, self.RETRACT) <= 0.0:
+            raise ValueError(
+                f"Jab phases must be positive, got {self.EXTEND}, "
+                f"{self.HOLD}, {self.RETRACT}"
+            )
+        self.CYCLE = self.EXTEND + self.HOLD + self.RETRACT
         if not period >= self.CYCLE:
             raise ValueError(
                 f"Jab period {period} s cannot fit a {self.CYCLE} s punch; "

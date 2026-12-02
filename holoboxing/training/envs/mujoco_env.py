@@ -215,6 +215,11 @@ class MujocoSandbagEnv:
         opponent_crouch_base=0.71,
         opponent_jab_period=0.0,
         opponent_jab_reach=0.26,
+        self_jab_period=0.0,
+        self_jab_reach=0.20,
+        self_jab_extend=0.09,
+        self_jab_hold=0.05,
+        self_jab_retract=0.16,
         spawn_gap=0.0,
         gap_wall=0.0,
         gap_wall_start=None,
@@ -292,6 +297,33 @@ class MujocoSandbagEnv:
                 reach=opponent_jab_reach,
             )
             if opponent_jab_period > 0.0
+            else None
+        )
+        # The same primitive on our own wrist rows, which is a different
+        # experiment from the sandbag's: there the jab is a perturbation the
+        # policy has to answer, here it is the technique the policy has to
+        # learn, and the thing it replaces is a body that re-cocks the arm all
+        # the way back to the shoulder (measured stroke 0.20 m, cycle 0.59-
+        # 0.79 s, elbow locked at 0.00). 755 is 0.227 s with the guard held
+        # folded, and 4301-4470 showed the reward cannot buy that: six
+        # repricings, ceiling still 202 points, elbow 0.010 -> 0.007. A price
+        # is a bid the policy may decline; a reference row is a target it has
+        # to track. The reach is what puts the guard beside the plate -- 0.20
+        # is the measured guard-to-plate distance at the 0.647 m station --
+        # and the three phase lengths are 755's proportions rather than the
+        # sandbag's, whose 0.34 s recovery is longer than its whole cycle.
+        self.self_jab = (
+            JabReference(
+                worlds,
+                device,
+                role=0,
+                period=self_jab_period,
+                reach=self_jab_reach,
+                extend=self_jab_extend,
+                hold=self_jab_hold,
+                retract=self_jab_retract,
+            )
+            if self_jab_period > 0.0
             else None
         )
         # Start the round at the distance the round is actually fought at.
@@ -413,6 +445,13 @@ class MujocoSandbagEnv:
                 # why their order does not matter -- only that both come after
                 # the hold.
                 self.opponent_jab,
+                # Ours, and it has to be after the hold for the same reason,
+                # even though the hold only rewrites the opponent's rows: the
+                # order is the only thing keeping "which writer owns the wrist
+                # row" answerable from this one tuple. It writes role 0's
+                # wrists and the crouch writes role 0's pelvis, so the two do
+                # not overlap and their relative order does not matter.
+                self.self_jab,
             )
             if item is not None
         )
@@ -1580,6 +1619,19 @@ class MujocoSandbagEnv:
                         "wrist_speed": punch_speed(self, agent),
                     }
                     if index == 1 and self.opponent_jab is not None
+                    else {}
+                ),
+                # Ours, same pair and no pair: ``self_jab_cmd`` is what the
+                # reference asked of the wrist this step. Read against
+                # ``punch_mps`` and ``punch_stroke_m``, it separates "the flag
+                # is off" (0.0), "the tracker refused the trajectory" (0.2 m
+                # commanded, wrist still) and "the body followed" -- three
+                # outcomes that every other column in this file renders
+                # identically, which is how a whole round once went into
+                # arguing about a column that was never wired up.
+                **(
+                    {"self_jab_cmd": self.self_jab.last_amount}
+                    if index == 0 and self.self_jab is not None
                     else {}
                 ),
                 # Points awarded on this step, unscaled. The cumulative

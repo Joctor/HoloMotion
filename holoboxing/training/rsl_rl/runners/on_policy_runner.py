@@ -1125,6 +1125,15 @@ class OnPolicyRunner:
                             "wrist_speed", empty
                         )
                     ),
+                    # Our own scripted arm, and it exists for the reason the
+                    # ``punch_stroke`` column did not: a reference row that is
+                    # written and a reference row that is followed are the same
+                    # 0.0 in every other column here. Command on the left,
+                    # ``punch_mps`` on the right. Absent from every run that
+                    # did not set the flag, so 0.000 means "off", not "broken".
+                    "self_jab_cmd": mean_valid(
+                        metrics.get("self_jab_cmd", empty)
+                    ),
                     # Posture of both fighters is above; this one is the
                     # self-crouch cap's own accounting. ``pelvis_h`` says the
                     # body went down; it cannot say whether the policy agreed.

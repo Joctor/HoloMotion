@@ -389,6 +389,60 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
+        "--self-jab-period",
+        type=float,
+        default=0.0,
+        help=(
+            "seconds per punch on OUR wrist rows (0 = off). This is the only "
+            "cursor that has ever moved the cycle: the reward was repriced six "
+            "times over 4301-4470, the ceiling stayed at 202 points and the "
+            "elbow stayed at 0.01, because a price is a bid the policy can "
+            "decline while a reference row is a target it has to track. "
+            "755's cycle is 0.227 s and ours is 0.59-0.79 s; 0.24-0.32 s is "
+            "what fits this control loop (0.02 s steps, 0.1 s of reference "
+            "horizon). Watch ``ego/contact_frac``, not the period: a cycle "
+            "that halves while ``t_c`` also halves leaves cf exactly where it "
+            "was, and that is the failure mode this flag has. Requires "
+            "--training-mode standing."
+        ),
+    )
+    parser.add_argument(
+        "--self-jab-reach",
+        type=float,
+        default=0.20,
+        help=(
+            "metres the glove travels forward from the guard at full "
+            "extension. 0.20 is the measured guard-to-plate distance at the "
+            "0.647 m station, so the fist arrives exactly at the plate and "
+            "does not push through it -- the sandbag's 0.26 is set for its own "
+            "0.83 m gap and would drive our glove 6 cm into a torso."
+        ),
+    )
+    parser.add_argument(
+        "--self-jab-extend",
+        type=float,
+        default=0.09,
+        help=(
+            "seconds of the outbound leg. With --self-jab-hold 0.05 and "
+            "--self-jab-retract 0.16 this is a 0.30 s punch, which is 755's "
+            "227 ms scaled to what 50 Hz can resolve (a 0.07 s extension is "
+            "3.5 control steps). The sum must fit inside the period; a "
+            "period longer than the sum is a guard dwell, which is the exact "
+            "thing being removed."
+        ),
+    )
+    parser.add_argument("--self-jab-hold", type=float, default=0.05)
+    parser.add_argument(
+        "--self-jab-retract",
+        type=float,
+        default=0.16,
+        help=(
+            "seconds of the recovery leg. The sandbag's is 0.34 -- longer "
+            "than 755's entire cycle -- and it is the leg that decides the "
+            "cadence, because a hand that is still coming back cannot punch."
+        ),
+    )
+    parser.add_argument(
         "--spawn-gap",
         type=float,
         default=0.0,
@@ -746,6 +800,43 @@ def main(argv=None):
             "--opponent-crouch-base must lie in [0.30, 1.20] m: it is the "
             "opponent's standing pelvis height, and 0.30 is the fall line"
         )
+    if args.self_jab_period:
+        cycle = args.self_jab_extend + args.self_jab_hold + args.self_jab_retract
+        # The sandbag's [0.56, 5.0] window is not the question here. That one
+        # is a floor on how often a knife can be waved at the policy; this one
+        # is a floor on what a 0.02 s control loop can resolve. A 0.227 s
+        # punch is 11.35 steps, and 0.12 s is 6 -- below that the trajectory
+        # is a square wave the tracker cannot follow, and the run would be
+        # measuring the tracker rather than the technique.
+        if not 0.12 <= args.self_jab_period <= 1.0:
+            parser.error(
+                "--self-jab-period must lie in [0.12, 1.0] s: below 0.12 s "
+                "the cycle is six control steps and the tracker, not the "
+                "policy, sets the cadence; above 1 s the arm has stopped "
+                "being a metronome and the reward already covers it"
+            )
+        if cycle > args.self_jab_period:
+            parser.error(
+                f"--self-jab-extend + --self-jab-hold + --self-jab-retract is "
+                f"{cycle:.2f} s, longer than --self-jab-period "
+                f"{args.self_jab_period:.2f} s: the arm would be asked to "
+                "start the next punch before finishing this one, and the "
+                "profile would never touch zero (a permanently extended arm, "
+                "i.e. a push)"
+            )
+        if not 0.05 <= args.self_jab_reach <= 0.35:
+            parser.error(
+                "--self-jab-reach must lie in [0.05, 0.35] m; 0.20 is the "
+                "guard-to-plate distance at the 0.647 m station, and past "
+                "0.35 the fist is past the plate at every station this policy "
+                "can hold, which is a push the referee pays for"
+            )
+        if args.training_mode != "standing":
+            parser.error(
+                "--self-jab-period requires --training-mode standing: in "
+                "selfplay our wrist rows are the policy's own output, and a "
+                "scripted arm on top of that is two controllers on one joint"
+            )
     if args.opponent_jab_period:
         # Keep in step with ``JabReference.CYCLE``. A period shorter than one
         # punch never returns the arm to the guard, so the reference becomes a

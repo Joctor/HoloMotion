@@ -150,9 +150,17 @@ def terms(
         # the other terms, and holding the realised price fixed holds all ten
         # of those ratios where 4241-4300 left them. All the new money is the
         # 38% a folded arm collects from the same station.
+        #
+        # 430 once the distance premium is gone. With ``pocket_bonus=0`` the
+        # point is a flat price again, and 430 is what 220 * (1 + 0.957) came
+        # to at the 0.647 m station, so every other term in the table keeps the
+        # ratio it was tuned against. The premium is gone because it is no
+        # longer the only cursor for distance: ``--self-jab-reach`` puts the
+        # guard beside the plate, and the station then follows from arm
+        # geometry rather than from a cash prize for standing in a spot.
         (
             "official_point",
-            220.0,
+            430.0,
             rewards.rule_point_reward,
             dict(
                 asset_cfg=own,
@@ -171,7 +179,16 @@ def terms(
                 # where 10.4 went in -- the arm was paid to lengthen, not to
                 # fold (``elbow_flex`` 0.14 -> 0.01). Half the bonus, and the
                 # fold gets the rest of it below.
-                pocket_bonus=1.0,
+                # Folded guard, not folded hit, and a whole trajectory rather
+                # than a price. Seven attempts to buy the station and the fold
+                # through this table are on record (pocket 2.0 -> 1.0 -> 0, the
+                # ramp -> the triangle, the fold tax, the cycle price, the
+                # stroke price) and the ceiling never moved off 202 points:
+                # a price is a bid the policy may decline, so it kept the body
+                # it had and collected whatever the cheap version paid. The
+                # distance premium is now zero, and the gait is being written
+                # into the reference instead (``--self-jab-period``).
+                pocket_bonus=0.0,
                 # 255 -> 220 with the triangle below, so that the realised
                 # price at 0.647 m -- the station of the best run on record --
                 # is unchanged: 220 * (1 + 0.957) = 430.5 against the ramp's

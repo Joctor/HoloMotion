@@ -391,6 +391,15 @@ def terms(
         # ``fist_gap_m`` 0.20 means the ramp is working and the fighter will
         # not come down; ``press_level`` 1 with income still 0 means the hands
         # are level but not loaded, so the gap is distance, not height.
+        # Floor 1.0 -> 0.20 N*s (50 N -> 10 N). The 1.0 gate was reasoning
+        # about a *punch*: a glove parked in the air must not earn. The replay
+        # shows the winner's force trace is not a parked glove and not a single
+        # impact either -- it starts at 600-1000 N and decays through 455, 335,
+        # 224, 159, 129, 103 N over the next 35 ms, i.e. four fifths of its
+        # contact time lives *below* the old floor and earned nothing. Those
+        # samples are also exactly the ones that keep the 20 ms scoring window
+        # fed between cooldowns. Lowering the floor does not raise the ceiling
+        # (5 N*s still caps it), so a lean cannot buy more than a point.
         (
             "press",
             8.0,
@@ -399,7 +408,36 @@ def terms(
                 asset_cfg=own,
                 level_full_m=0.06,
                 level_zero_m=0.30,
-                impulse_floor=1.0,
+                impulse_floor=0.20,
+            ),
+        ),
+        # The same money for the same glove, weighted by how folded the elbow
+        # is. Run 68 closed the gap to 0.746 m and stopped there -- exactly the
+        # arm's length, which is the tell: past it the arm cannot stay on the
+        # plate without a change of *technique*, not a change of distance, and
+        # ``press`` cannot tell the two apart. At 0.746 m a 600 N pulse still
+        # scores level 0.95 x load 1.0, i.e. the fully-extended one-shot is
+        # paid the same as blue 755's 2.3 Hz re-fire off a 0.18 m slack elbow.
+        # That is the last unpriced variable in the replay: distance and height
+        # and impulse are all in the table, elbow angle was not.
+        #
+        # Weight 8.0, equal to ``press``, so the winning geometry is worth 2x
+        # the losing one and nothing that already paid stops paying. Read on
+        # the elbow joint, which is directly actuated: unlike "step 1 cm
+        # closer", this has gradient in every state the policy already visits,
+        # so it does not need a lucky sample to start moving. It cannot be
+        # farmed by tucking the guard (``level * load`` still has to be
+        # non-zero) or by leaning (the fold is measured at the elbow, not at
+        # the chest).
+        (
+            "fist_fold",
+            8.0,
+            rewards.fist_fold_reward,
+            dict(
+                asset_cfg=own,
+                level_full_m=0.06,
+                level_zero_m=0.30,
+                impulse_floor=0.20,
             ),
         ),
         # Off. See ``retract_after_score_reward``: both winning opponents held

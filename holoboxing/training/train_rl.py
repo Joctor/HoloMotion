@@ -389,6 +389,37 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
+        "--opponent-close",
+        type=float,
+        default=0.0,
+        help=(
+            "pelvis distance, in metres, the sandbag walks in to and then "
+            "holds (0 = it stands where it spawned). In the 755 replay 93%% of "
+            "the round was fought between 0.4 and 0.6 m and every point we "
+            "scored came from a 0.86 m lunge: at 0.744 m our arm is straight "
+            "and the only punch available is the flying cross, at 0.55 m it "
+            "has to fold. Standing further away also *scores* more inside the "
+            "run (detrended corr(pts, gap) = +0.47), so no weight could buy "
+            "the walk-in -- 200 updates of range shaping moved the stance "
+            "1.6 cm. Removing the choice is the remaining lever: the bench "
+            "follows, so retreating no longer buys distance. 0.56 is the "
+            "measured winner's median at contact (0.547)."
+        ),
+    )
+    parser.add_argument(
+        "--opponent-close-speed",
+        type=float,
+        default=0.6,
+        help=(
+            "metres per second the sandbag advances while it is further away "
+            "than --opponent-close. The advance per control step is capped by "
+            "this and by the remaining error, so it can neither jump nor "
+            "overshoot. 0.6 outruns a backpedal (the replay's loser retreated "
+            "at 0.29 m/s of |v|), which is the whole point: the closure is "
+            "what makes 0.55 m the only place to be."
+        ),
+    )
+    parser.add_argument(
         "--opponent-jab-reach",
         type=float,
         default=0.26,
@@ -692,6 +723,25 @@ def main(argv=None):
                 "selfplay the opponent's reference is its own policy output, "
                 "and a scripted arm on top of that is two controllers on one "
                 "joint"
+            )
+    if args.opponent_close:
+        if not 0.30 <= args.opponent_close <= 1.20:
+            parser.error(
+                "--opponent-close must lie in [0.30, 1.20] m: 0.30 is the "
+                "fall line and 1.20 is further apart than the spawn, which "
+                "would make the flag a no-op that reads as a mistake"
+            )
+        if not 0.0 < args.opponent_close_speed <= 1.5:
+            parser.error(
+                "--opponent-close-speed must lie in (0, 1.5] m/s: above that "
+                "the bench is charging the ego and the 20 ms step becomes a "
+                "shove the tracker cannot follow"
+            )
+        if args.training_mode != "standing":
+            parser.error(
+                "--opponent-close requires --training-mode standing: in "
+                "selfplay the opponent's reference is its own policy output, "
+                "and translating it is two controllers on one root"
             )
     if (
         args.opponent_crouch_mode == "clamp"

@@ -62,6 +62,7 @@ def announce_build():
     import os
     import time
 
+    from holoboxing.training import standing_reference
     from holoboxing.training.envs import mujoco_env, mujoco_rewards
     from holoboxing.training.tasks.combat.mdp import rewards
 
@@ -116,6 +117,26 @@ def announce_build():
         marker += "+range61"
     if "outer_sigma=0.20," in open(mujoco_rewards.__file__, encoding="utf-8").read():
         marker += "+outer20"
+    # The closing bench is a *reference* behaviour, not a reward, so no column
+    # in the log would reveal a stale import: the run would simply fight at the
+    # old distance and every metric would look like "the idea did not work".
+    # The marker reads the class out of the module that ships it.
+    if "impulse_floor=0.20," in open(
+        mujoco_rewards.__file__, encoding="utf-8"
+    ).read():
+        marker += "+prs02"
+    if "class ClosingReference" in open(
+        standing_reference.__file__, encoding="utf-8"
+    ).read():
+        marker += "+close"
+    # ``fist_fold`` is the only term that reads a joint angle, so a stale import
+    # of the reward module would leave it computing nothing while the table
+    # still prints a weight of 8.0 -- two seconds of silence, then "the elbow
+    # idea did not work" with no way to tell that from a dead term.
+    if "            \"fist_fold\",\n            8.0," in open(
+        mujoco_rewards.__file__, encoding="utf-8"
+    ).read():
+        marker += "+fold8"
     print(f"[build] posture/press terms: {marker}")
     # The weights live in the table, not in the functions, so a stale table is
     # the failure this print is for: the reward would compute the new shape at
@@ -223,6 +244,10 @@ def train(args, config, *, time_budget=None):
         opponent_jab_reach=float(
             getattr(args, "opponent_jab_reach", 0.26) or 0.26
         ),
+        opponent_close=float(getattr(args, "opponent_close", 0.0) or 0.0),
+        opponent_close_speed=float(
+            getattr(args, "opponent_close_speed", 0.6) or 0.6
+        ),
         self_crouch=float(getattr(args, "self_crouch", 0.0) or 0.0),
         self_crouch_back=float(
             getattr(args, "self_crouch_back", 0.0) or 0.0
@@ -320,6 +345,19 @@ def train(args, config, *, time_budget=None):
                 "opponent_jab_reach": (
                     None if env.opponent_jab is None else env.opponent_jab.reach
                 ),
+                # The distance is the task, so it is logged beside the jab. A
+                # null here with --opponent-close on the command line means the
+                # flag never reached the environment.
+                "opponent_close": (
+                    None
+                    if env.opponent_close is None
+                    else env.opponent_close.target
+                ),
+                "opponent_close_speed": (
+                    None
+                    if env.opponent_close is None
+                    else env.opponent_close.speed
+                ),
             }
         ),
         flush=True,
@@ -385,6 +423,19 @@ def train(args, config, *, time_budget=None):
                 # default here on purpose.
                 balance_exponent=float(
                     getattr(args, "balance_exponent", 4.0) or 4.0
+                ),
+                # The closing bench is part of the task, not of the training
+                # schedule: a readout that lets the opponent stand at the
+                # spawn measures a fight nobody will be offered.
+                opponent_close=(
+                    0.0
+                    if env.opponent_close is None
+                    else env.opponent_close.target
+                ),
+                opponent_close_speed=(
+                    0.6
+                    if env.opponent_close is None
+                    else env.opponent_close.speed
                 ),
                 # The eval readout ignores rewards, but ``terms`` is still
                 # built every step, so it has to accept the same arguments.

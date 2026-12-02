@@ -28,7 +28,11 @@ from holoboxing.training.envs.nonfinite import (
 from holoboxing.training.envs.onnx_lower import OnnxLower
 from holoboxing.training.rsl_rl.algorithms.ppo import require_finite
 from holoboxing.training.rsl_rl.modules.amp import amp_frame
-from holoboxing.training.standing_reference import CrouchReference, JabReference
+from holoboxing.training.standing_reference import (
+    ClosingReference,
+    CrouchReference,
+    JabReference,
+)
 from holoboxing.training.tasks.combat.config.sandbag import (
     AGENTS,
     BODY_NAMES,
@@ -204,6 +208,8 @@ class MujocoSandbagEnv:
         opponent_crouch_base=0.71,
         opponent_jab_period=0.0,
         opponent_jab_reach=0.26,
+        opponent_close=0.0,
+        opponent_close_speed=0.6,
         self_crouch=0.0,
         self_crouch_back=0.0,
         self_crouch_base=0.71,
@@ -279,6 +285,22 @@ class MujocoSandbagEnv:
             if opponent_jab_period > 0.0
             else None
         )
+        # The bench walks in. Off by default (0.0) so every archived opponent
+        # keeps exactly the reference it was trained against; when it is on,
+        # the stand-off stops being a choice the policy can price its way out
+        # of. See ``ClosingReference`` for the replay table that made this the
+        # next single variable.
+        self.opponent_close = (
+            ClosingReference(
+                opponent_close,
+                worlds,
+                device,
+                role=1,
+                speed=opponent_close_speed,
+            )
+            if opponent_close > 0.0
+            else None
+        )
         self.reference_overrides = tuple(
             item
             for item in (
@@ -292,6 +314,12 @@ class MujocoSandbagEnv:
                 # why their order does not matter -- only that both come after
                 # the hold.
                 self.opponent_jab,
+                # After the jab, and it has to be: the closing shift is a
+                # whole-body translation of the same rows the hold rewrites,
+                # so anything applied before the hold is erased. It does not
+                # touch the wrist rows the jab owns, which is why those two
+                # can coexist in either order.
+                self.opponent_close,
             )
             if item is not None
         )

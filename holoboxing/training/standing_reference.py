@@ -522,3 +522,114 @@ class JabReference:
         # the point of publishing it is to be independent of what the body did.
         self.last_amount = amount[:, 0]
         return position, quaternion, anchor, height
+
+
+class ClosingReference:
+    """Walk the sandbag in to the distance the real fight is fought at.
+
+    The replay of match_01M8P83K49 held the answer in one table. Binning every
+    frame by the pelvis gap:
+
+        gap      time    our contacts  our points   its contacts  its points
+        0.4 m    6.7 s        16            0           961           57
+        0.5 m   20.1 s        33            0          2744          188
+        0.6 m   27.1 s       111            0          3732          244
+        0.8 m    0.4 s        12            0            10            1
+        0.9 m    0.6 s        25            2             0            0
+
+    93% of the round happened between 0.4 and 0.6 m, and in that band we were
+    mute: 160 contacts, zero points. The only three points we scored all came
+    at 0.86 m, off a lunge with 0.65 m/s of body speed -- a flying cross, not a
+    boxing action. The winner scored 489 of its 529 points in the same band.
+
+    So the stand-off is not a preference the policy can be argued out of. At
+    0.744 m our arm is at full extension (``reach`` 0.44 m from our own trunk,
+    ``elbow`` +16 deg, i.e. straight) and the only punch available is the
+    lunge; at 0.55 m the same arm has to fold, which is exactly where the
+    winner lives (``elbow`` -35 deg, root pitched 26.5 deg *forward* against
+    our -4.2 deg back). Two hundred updates of range shaping moved the stance
+    1.6 cm and stalled, because inside the run standing further away *scores
+    more* (detrended corr(pts, gap) = +0.47). A price cannot cross that.
+
+    What can is removing the choice. The bench walks in at ``speed`` and stops
+    at ``target``; retreating no longer buys distance because the target
+    follows. Nothing about the reward changes, so this is a curriculum, not a
+    payment: it answers "can this body fight at 0.56 m" before asking whether
+    it wants to.
+
+    Mechanics, and why they are bounded. The standing reference rewrites the
+    opponent's rows from one pose locked at reset, so the walk cannot be a
+    velocity -- it is accumulated here as ``offset`` and re-applied on top of
+    the rewritten pose every step. A rigid translation of all five rows keeps
+    the stance exactly as it was (feet skate: this is a prop on rails, not a
+    gait), and the advance per control step is capped by both ``speed * dt``
+    and the remaining error, so the reference can never jump and can never
+    push past the target. The last failure in this file was a wall that moved
+    1.28 m in one step and flattened the fighter for 21 updates; the cap is
+    the direct answer to it.
+
+    0.56 m is the winner's own median at contact (0.547 m). The floor is 0.30
+    so a mistyped target cannot ask the bench to walk through the ego.
+    """
+
+    LIMITS = (0.30, 1.20)
+
+    def __init__(
+        self,
+        target,
+        num_envs,
+        device,
+        *,
+        role=1,
+        speed=0.6,
+        dt=0.02,
+    ):
+        if role not in (0, 1) or type(num_envs) is not int or num_envs < 1:
+            raise ValueError("Invalid closing role or environment count")
+        low, high = self.LIMITS
+        if not low <= float(target) <= high:
+            raise ValueError(
+                f"closing target must lie in [{low}, {high}] m, got {target}"
+            )
+        if not 0.0 < float(speed) <= 1.5:
+            raise ValueError(
+                "closing speed must lie in (0, 1.5] m/s: above that the bench "
+                "is charging, not closing"
+            )
+        if not dt > 0.0:
+            raise ValueError("closing needs the control period it advances by")
+        self.role, self.num_envs = role, num_envs
+        self.target, self.speed, self.dt = float(target), float(speed), float(dt)
+        # A vector, not a distance along the current line: the direction is
+        # recomputed from the two live pelvises every step, so a scalar would
+        # be silently re-projected when the ego circles, and a 90 deg turn
+        # would swap the bench's whole accumulated advance onto a new axis.
+        self.offset = torch.zeros(num_envs, 2, device=device)
+        # Published for the log: a zero here with a zero gap says "it arrived",
+        # a zero with a 2 m gap says "the reference was never wired".
+        self.last_step = torch.zeros(num_envs, device=device)
+
+    def reset(self, ids):
+        """Every episode starts from the spawn, not from where the last one
+        ended: the offset is a property of the drill, not of the fighter."""
+        self.offset[ids] = 0.0
+
+    @torch.no_grad()
+    def apply(self, measured, position, quaternion, anchor, height):
+        # Shared with the hold, the crouch and the jab: edit a copy, because
+        # ``position`` arrives from ``decode_c`` and other readers hold it.
+        position = position.clone()
+        rows = slice(self.role, None, 2)
+        theirs = slice(1 - self.role, None, 2)
+        mine = measured["position"][rows, 0, :2]
+        delta = measured["position"][theirs, 0, :2] - mine
+        gap = delta.norm(dim=-1).clamp_min(1e-6)
+        toward = delta / gap[:, None]
+        # Both caps, and the second one is the important one: stop at the
+        # target instead of overshooting by a step, so the approach cannot
+        # oscillate around it.
+        step = (gap - self.target).clamp(0.0, self.speed * self.dt)
+        self.offset = self.offset + step[:, None] * toward
+        self.last_step = step
+        position[rows][..., :2] += self.offset[:, None, None, :]
+        return position, quaternion, anchor, height

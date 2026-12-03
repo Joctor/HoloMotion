@@ -618,6 +618,42 @@ def _quat_conj(q):
     return torch.cat((q[..., :1], -q[..., 1:]), -1)
 
 
+def _table_tensor(entry, device):
+    """Turn a ``replay_table.load`` entry into a shaped float32 tensor.
+
+    The loader is standard-library only -- it has to run on boxes with no
+    scientific stack, which is why the table is read with ``struct`` -- so it
+    cannot hand back an array. It returns ``(shape, flat values)`` instead, and
+    the reshape belongs here.
+
+    This is not cosmetic. ``torch.as_tensor((shape, flat))`` reads the *pair* as
+    the outermost dimension and then complains about the inner one:
+    ``expected sequence of length 3 at dim 1 (got 45000)`` -- it saw a 2-element
+    sequence whose second element is 45 000 long. That failure landed at
+    construction, i.e. after the whole environment had been built and before
+    the first rollout, which reads exactly like a launch that never started.
+    """
+    if (
+        isinstance(entry, tuple)
+        and len(entry) == 2
+        and isinstance(entry[0], tuple)
+    ):
+        shape, values = entry
+        count = 1
+        for extent in shape:
+            count *= extent
+        if count != len(values):
+            raise ValueError(
+                f"replay table shape {shape} needs {count} values, "
+                f"got {len(values)}"
+            )
+        return torch.tensor(
+            values, dtype=torch.float32, device=device
+        ).reshape(shape)
+    # Already an array-like (a test fixture, or a caller that pre-shaped it).
+    return torch.as_tensor(entry, dtype=torch.float32, device=device)
+
+
 class ReplayReference:
     """Play a recorded fighter's five link rows as the opponent's reference.
 
@@ -714,12 +750,8 @@ class ReplayReference:
             )
         if not dt > 0.0:
             raise ValueError("replay needs the control period it advances by")
-        self.position = torch.as_tensor(
-            table["position"], dtype=torch.float32, device=device
-        )
-        self.quaternion = torch.as_tensor(
-            table["quaternion"], dtype=torch.float32, device=device
-        )
+        self.position = _table_tensor(table["position"], device)
+        self.quaternion = _table_tensor(table["quaternion"], device)
         if self.position.dim() != 3 or self.position.shape[1:] != (
             len(INPUT_LINK_NAMES),
             3,

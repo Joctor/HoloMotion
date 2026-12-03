@@ -67,7 +67,14 @@ def _header(raw, name):
 
 
 def load(path):
-    """Return ``{"position", "quaternion", "fps"}`` as plain nested lists."""
+    """Return ``{"position", "quaternion", "fps"}``.
+
+    Each array comes back as ``(shape, flat values)`` -- the pair, not a nested
+    list and not an array. The caller reshapes; ``ReplayReference`` does it in
+    ``_table_tensor``. Building the nested structure here would cost a Python
+    loop over every element for no gain, and returning an array would need the
+    numpy this module exists to avoid.
+    """
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"replay table is missing: {path}")

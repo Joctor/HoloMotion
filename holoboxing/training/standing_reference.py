@@ -664,10 +664,13 @@ class ReplayReference:
     they cover "lower" and "one hand twitches", and neither is what the winner
     does. Measured off 755's own replay (``.probe/bake755.py``):
 
-        pelvis over sole   0.479 - 0.762 m, mean 0.638, bobbing at 2.3 Hz
+        pelvis over sole   0.582 - 0.764 m, mean 0.655, bobbing at 2.3 Hz
                            with a 4.9 Hz component -- 4.9 Hz is the 200 ms
                            scoring cooldown, so the body pulses at the punch
-                           rate, not beside it
+                           rate, not beside it. Measured against the *lower*
+                           ankle: against the left one alone the floor reads
+                           0.479, which is the left foot in the air mid-step,
+                           not a deeper squat
         both wrists        1.1 - 1.3 m/s mean, continuously, for all 60 s
 
     Against that, our sandbag sits at 0.696 m and its wrists move at 0.00 m/s.
@@ -712,10 +715,10 @@ class ReplayReference:
 
     ``lift`` is the one hand-set number here, and it exists because two
     defensible questions have different answers. Played verbatim, the sandbag
-    starts at its own 0.696 m stand and descends 755's 12.3 cm, landing at
-    0.573 m mean -- 6.6 cm below where 755 actually fights, because 755 opens at
-    0.762 m over the sole in this FK and we open at 0.696. That is "same
-    technique". ``lift=+0.066`` puts the sandbag at 755's own height, which is
+    starts at its own 0.696 m stand and descends 755's 10.9 cm, landing at
+    0.587 m mean -- 6.8 cm below where 755 actually fights, because 755 opens at
+    0.764 m over the sole in this FK and we open at 0.696. That is "same
+    technique". ``lift=+0.068`` puts the sandbag at 755's own height, which is
     "same target". Neither is a correction, so neither is the default: the flag
     is how the run says which question it asked.
 
@@ -787,16 +790,28 @@ class ReplayReference:
         if not self.fps > 0.0:
             raise ValueError(f"replay fps must be positive, got {self.fps}")
         self.role, self.num_envs, self.speed = role, num_envs, float(speed)
-        # The recording's own opening pelvis height, in the table's metres.
-        # Every descent is measured against it, so the sandbag descends exactly
-        # as far as 755 did rather than as far as some hand-typed depth says.
-        self.stand = float(self.position[0, PELVIS, 2])
+        # How far the pelvis sits above the *lower* foot on every frame, and
+        # how far that is below the recording's own opening stance.
+        #
+        # Over the sole, not in world z, because the two differ by the feet and
+        # only one of them is a squat. 755 steps through the round and lifts a
+        # foot while doing it: its world pelvis height falls 20.3 cm at the
+        # deepest, while its pelvis over the supporting foot falls 25.6 cm --
+        # 5 cm of the world reading is the foot coming up. The sandbag's feet
+        # stay planted, so a world-z drop would ask it to squat less than 755
+        # did on the frames where 755 was mid-step, and the reference would
+        # lose the bottom of the dip that the clinch is built on. The constant
+        # sole thickness cancels in the difference, which is why this needs no
+        # knowledge of the FK's sole offset.
+        sole = self.position[:, ANKLES, 2].min(dim=1).values
+        self.stand = float(self.position[0, PELVIS, 2] - sole[0])
+        self.descent = (self.position[:, PELVIS, 2] - sole) - self.stand
         # Vertical offset applied to the whole descent. Zero plays the
         # recording verbatim: the sandbag starts at its own stand and drops by
-        # 755's 12.3 cm, which lands it at 0.573 m mean -- 6.6 cm below where
-        # 755 actually fights, because 755's opening stance (0.762 m over the
+        # 755's 10.9 cm, which lands it at 0.587 m mean -- 6.8 cm below where
+        # 755 actually fights, because 755's opening stance (0.764 m over the
         # sole in this FK) is that much taller than the sandbag's 0.696. A lift
-        # of +0.066 reproduces 755's absolute height instead. Both readings are
+        # of +0.068 reproduces 755's absolute height instead. Both readings are
         # defensible -- same technique, or same target -- and neither is a
         # correction of an error, which is why it is a flag and not a default.
         self.lift = float(lift)
@@ -905,12 +920,13 @@ class ReplayReference:
             dim=-1,
         )
         # How far below the recording's own opening stance the pelvis is now.
-        # Measured against the table's frame 0 and not against the sandbag's
-        # live height, so it is a property of the recording: the same number
-        # every step, never re-issued relative to a body that partly complied.
-        # That distinction is the whole difference between the crouch that
-        # delivered 8.4 cm of a 12 cm ask and this one.
-        drop = self.position[base][:, PELVIS, 2] - self.stand
+        # Measured over the sole (see ``self.descent`` in ``__init__``) and
+        # against the table's frame 0, not against the sandbag's live height,
+        # so it is a property of the recording: the same number every step,
+        # never re-issued relative to a body that partly complied. That
+        # distinction is the whole difference between the crouch that delivered
+        # 8.4 cm of a 12 cm ask and this one.
+        drop = self.descent[base]
         anchor[rows] = self.base_anchor + torch.stack(
             (
                 torch.zeros_like(drop),
@@ -920,7 +936,12 @@ class ReplayReference:
             dim=-1,
         )
         height[rows] = self.base_height + (drop + self.lift)[:, None]
-        position[rows] = anchor[rows][:, None, :] + offset
+        # ``anchor[rows]`` is (worlds, 3) and the rows are (worlds, horizon,
+        # links, 3), so the anchor needs *two* axes inserted to broadcast along
+        # the horizon and the link: one is not enough, and the failure is
+        # ``size of tensor a (2048) must match the size of tensor b (5) at
+        # non-singleton dimension 1`` -- worlds against links.
+        position[rows] = anchor[rows][:, None, None, :] + offset
         # Orientation as a delta from the recording's own first frame, composed
         # onto the pose the hold froze. Position and rotation have to move
         # together: a wrist row moved without its rotation is two commands on

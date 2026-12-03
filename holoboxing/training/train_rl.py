@@ -605,9 +605,9 @@ def main(argv=None):
         help=(
             "vertical offset, in metres, added to the replay's whole descent "
             "(0 = play it verbatim). Verbatim starts the sandbag at its own "
-            "0.696 m stand and drops it 755's 12.3 cm, landing at 0.573 m mean "
-            "-- 6.6 cm below where 755 fights, because 755 opens at 0.762 m "
-            "over the sole in this FK. +0.066 reproduces 755's own height "
+            "0.696 m stand and drops it 755's 10.9 cm, landing at 0.587 m mean "
+            "-- 6.8 cm below where 755 fights, because 755 opens at 0.764 m "
+            "over the sole in this FK. +0.068 reproduces 755's own height "
             "instead. Neither is a correction of an error: verbatim is 'same "
             "technique', the lift is 'same target', and this flag is how a run "
             "says which one it asked."

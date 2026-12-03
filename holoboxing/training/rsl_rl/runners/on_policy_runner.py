@@ -745,6 +745,32 @@ class OnPolicyRunner:
                     "gap_first_den": mean_valid(
                         metrics.get("first_step", empty)
                     ),
+                    # Distance at the moment a point is scored, pelvis to
+                    # pelvis. ``gap_m`` is torso-to-torso and a 29 deg waist
+                    # pitch shortens it by 13 cm without a single step, so the
+                    # two columns answer different questions: ``gap_m`` is
+                    # "how far apart are the chests", this one is "how far
+                    # apart were they when the referee paid". Only the second
+                    # can tell a fighter that walked in from one that leaned
+                    # in, and it is the quantity ``pocket_bonus`` prices.
+                    # Written as num/den because it exists on the ~20% of
+                    # steps that score and a plain mean would be the scoring
+                    # gap multiplied by the scoring rate.
+                    "point_gap_num": mean_valid(metrics.get("point_gap", empty)),
+                    "point_count_den": mean_valid(
+                        metrics.get("point_count", empty)
+                    ),
+                    # The two readings that decide whether a lean is affordable.
+                    # ``ankle_spare_rad`` is the remaining travel before the
+                    # ankle bottoms out; run 4241-4264 spent it 0.279 -> 0.118
+                    # buying 3 cm of gap, and the fall rate followed. Paired
+                    # with ``pitch_deg`` it separates a waist lean (pitch up,
+                    # spare flat) from an ankle lean (pitch up, spare down),
+                    # which is the difference between 755's 53.6 deg and ours.
+                    "ankle_spare_rad": mean_valid(
+                        metrics.get("ankle_spare", empty)
+                    ),
+                    "guard_fwd_m": mean_valid(metrics.get("guard_fwd", empty)),
                     # Distance each root has travelled since the reset placed
                     # it. Read the pair together: bench 0.00 + us 0.19 means we
                     # retreated; bench 0.19 + us 0.19 means we followed a shoved
@@ -1070,6 +1096,11 @@ class OnPolicyRunner:
             first_den = scaled.pop(f"{role}/gap_first_den", 0.0)
             scaled[f"{role}/gap_first_m"] = (
                 first_num / first_den if first_den > 1e-9 else 0.0
+            )
+            point_num = scaled.pop(f"{role}/point_gap_num", 0.0)
+            point_den = scaled.pop(f"{role}/point_count_den", 0.0)
+            scaled[f"{role}/point_gap_m"] = (
+                point_num / point_den if point_den > 1e-9 else 0.0
             )
             # Fraction of world-steps with a real contact (>0.5 N*s). Paired
             # with pts_round it gives the hit rate directly: one point per

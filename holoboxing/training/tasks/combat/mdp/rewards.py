@@ -2727,3 +2727,160 @@ def approach_reward(
     previous.copy_(distance)
     return closing.clamp(min=-1.0, max=1.0)
 
+
+
+# --- Source terms: paying for time, and paying for the engine -------------
+#
+# The table has 24 terms and every one of them is an *event* price: a point
+# crosses the gate, a punch completes, a fall starts, a point is conceded. The
+# time between events is free. That is why ``punch_stroke`` and ``gap_m`` have
+# flat gradients (-0.00009 and -0.00001 per update over 4280-4312): the only
+# way to earn faster is to complete more events per second, and the number of
+# events per second is set by the excursion, because a punch needs 0.75 m/s to
+# start and 0.3x that to complete. A fighter who stays on the plate never
+# starts a punch, so staying is unpaid.
+#
+# Two runs already bracket the problem from both sides:
+#
+#   4241-4312  stroke 0.279, duty 0.30, 176 points -- leaves the plate to
+#              accelerate, so 70% of the round is air.
+#   4431-4466  stroke 0.171, glove welded to the plate (``press_level`` 0.918,
+#              ``fist_gap`` 0.066), 152 points -- duty is high and *eta*
+#              collapsed, because a glove that does not move delivers no
+#              impulse. Same score from the opposite corner.
+#
+# 755 is neither: stroke 0.10, duty 0.79, 529 points. It keeps the glove on
+# the plate *and* keeps delivering force, because the force does not come from
+# the glove's own travel -- it comes from 30 kg of trunk rocking at 2.3 Hz
+# behind it. The two terms below are the two halves of that sentence, and
+# neither is a monotone transform of anything already in the table:
+#
+#   ``contact_hold_reward``  changes the *unit* from event to second. It is
+#       deliberately not multiplied by ``load``, which is the one thing that
+#       separates it from ``press``: at the measured 0.92 N*s mean contact,
+#       ``press`` pays (0.92-0.2)/4.8 = 15% of its weight and this pays 100%.
+#       A glove resting on the plate therefore earns here and does not earn
+#       there, which is exactly the gradient run 4431 needed and did not have.
+#
+#   ``pelvis_pump_reward``   changes the *source*. Nothing in the table reads
+#       the trunk's velocity; ``press`` reads the force at the plate, so a
+#       straight-arm shove and a body-driven press are the same number. This
+#       reads ``|v_par|``, the trunk velocity projected on the line between
+#       the two fighters, so a parked glove scores 0 and a rocking one scores.
+#       Absolute value, not ``relu``: the retract half of the cycle is where
+#       the next press gets its travel, and paying only the forward half
+#       teaches a shove that ends when it hits something.
+#
+# Neither raises the price of an existing term, and neither touches a fall
+# term. What keeps them from buying a fall is the gate: both are multiplied by
+# a reach ramp, so they pay only while a glove is beside the plate.
+
+
+def contact_hold_reward(
+    env,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    contact_ns: float = 1.0,
+) -> torch.Tensor:
+    """Fraction of this step's hands that are loaded at the plate, in ``[0, 1]``.
+
+    One point per hand per 5 N*s with a 200 ms cooldown is a *duty cycle*: the
+    referee pays 5 times per second per hand for as long as the plate is
+    covered, so the score is ``50 x (loaded hands) x P(impulse >= 5 | loaded)``
+    and 755 runs it at 0.88 of the theoretical 600. Every term in this table
+    prices the second factor; none prices the first, which is why a policy can
+    be at 88% of the winner's *efficiency* and 33% of its score.
+
+    ``contact_ns`` 1.0 is the same floor ``contact_keep`` uses and the same one
+    the 755 replay was binned at: four fifths of the winner's contact samples
+    sit below 5 N*s and still hold the plate, so a 5 N*s floor here would pay
+    nothing for the behaviour that makes its duty 0.79. At 1.0 N*s (= 50 N
+    mean over the 20 ms window) a glove that is merely resting does not
+    qualify; one that is pressing does.
+
+    Read with ``contact_frac``: this term is the *price*, that column is the
+    *quantity*. If the price rises and the column does not, the gate is not
+    what is missing.
+    """
+    window = env.scorer.impulse_of(_role(asset_cfg.name))
+    loaded = (window >= contact_ns).to(torch.float32)
+    return loaded.mean(dim=-1)
+
+
+def pelvis_pump_reward(
+    env,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    speed_ref: float = 0.55,
+    deadband: float = 0.05,
+    decay: float = 0.90,
+    near_m: float = 0.34,
+    far_m: float = 0.46,
+    load_floor: float = 0.5,
+) -> torch.Tensor:
+    """Trunk speed along the fight line, paid only while a glove is loaded.
+
+    The engine, measured where it lives. ``press`` is the force at the plate
+    and cannot tell where it came from: a 600 N straight-arm jab and a 250 N
+    lean into a folded guard are the same ``level x load``. The replay says
+    they are different acts -- the winner's wrist travels 0.07 m relative to
+    its own trunk while the trunk holds 53.6 deg and rocks at 2.3 Hz, so the
+    hand is a contact pad and the pelvis/trunk is the crank.
+
+    ``v_par`` is the trunk's world velocity projected on the unit vector from
+    our trunk to theirs, i.e. it is *our* motion, not the rate at which the
+    gap happens to be closing. The distinction matters the moment the opponent
+    stops being a statue: ``-d(gap)/dt`` is positive when the opponent
+    retreats and we stand still, and a table built on it pays for chasing,
+    which is a long excursion and therefore the opposite of what this run is
+    trying to buy.
+
+    ``|v_par|`` rather than ``relu(v_par)`` because a pump is a cycle: the
+    retract is where the next press gets its travel. Paying only the forward
+    half leaves the policy the option of shoving once and then parking, which
+    is the equilibrium 4241-4312 already sits in.
+
+    Gates, in the order they bite:
+
+    ``reach``   a ramp from ``far_m`` to ``near_m`` on the closest fist. Same
+                reason ``low_forward_guard`` ramps from 0.74 m instead of the
+                target: a hard contact flag has no slope in the state the
+                policy occupies (70% of steps are air), so a term gated on it
+                would be dead for most of the batch.
+    ``load``    at least one hand at 0.5 N*s. A shake that never presses is
+                not a pump, and this is what stops the term from buying one.
+
+    ``speed_ref`` 0.55 m/s is the winner's trunk speed: 0.05 m of half-travel
+    at 2.3 Hz is 0.72 m/s peak and 0.46 m/s mean, so 0.55 saturates just
+    above the mean and refuses a chase. ``deadband`` 0.05 keeps stance sway
+    out; ``decay`` 0.90 is a 190 ms time constant, one control cycle of the
+    2.3 Hz rock, so the reading is the envelope of the cycle rather than its
+    instantaneous phase.
+    """
+    name = asset_cfg.name
+    agent = env.scene[name]
+    opponent = env.get_opponent(name)
+    own_idx = agent.body_names.index(STRIKE_TARGET)
+    opp_idx = opponent.body_names.index(STRIKE_TARGET)
+    self_xy = agent.data.body_pos_w[:, own_idx, :2]
+    opp_xy = opponent.data.body_pos_w[:, opp_idx, :2]
+    vel_xy = agent.data.body_vel_w[:, own_idx, :2]
+    line = opp_xy - self_xy
+    unit = line / (line.norm(dim=-1, keepdim=True) + 1e-6)
+    v_par = (vel_xy * unit).sum(dim=-1)
+
+    span = max(speed_ref - deadband, 1e-6)
+    magnitude = ((v_par.abs() - deadband) / span).clamp(0.0, 1.0)
+
+    if not hasattr(env, "punch_state"):
+        env.punch_state = {}
+    state = env.punch_state.setdefault(name, {})
+    pump = state.get("pump")
+    if pump is None or pump.shape != magnitude.shape:
+        pump = torch.zeros_like(magnitude)
+        state["pump"] = pump
+    pump.mul_(decay).add_(magnitude, alpha=1.0 - decay)
+
+    reach = hand_reach(env, name)
+    near_gate = ((far_m - reach) / max(far_m - near_m, 1e-6)).clamp(0.0, 1.0)
+    window = env.scorer.impulse_of(_role(name)).amax(dim=-1)
+    loaded = (window >= load_floor).to(torch.float32)
+    return pump * near_gate * loaded

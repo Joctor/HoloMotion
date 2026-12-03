@@ -1688,6 +1688,20 @@ class MujocoSandbagEnv:
                 # 0.21 m of vertical buried in it.
                 "press_level": press_level(self, agent).amax(dim=-1),
                 "fist_gap": fist_torso_gap(self, agent).amin(dim=-1),
+                # The trunk's speed along the fight line, enveloped over one
+                # cycle of the 2.3 Hz rock (the same reading
+                # ``pelvis_pump_reward`` is paid on). Logged because the reward
+                # column alone cannot say whether the term is silent because
+                # the fighter is parked or because the reach gate is shut --
+                # the pair ``pelvis_pump`` 0.0 + ``reach_m`` 0.34 is a parked
+                # glove, 0.0 + 0.60 is a fighter who never arrived.
+                "pelvis_pump": (
+                    self.punch_state[agent]["pump"]
+                    if hasattr(self, "punch_state")
+                    and agent in self.punch_state
+                    and "pump" in self.punch_state[agent]
+                    else torch.zeros(self.num_envs, device=self.device)
+                ),
                 # How far a completed punch travelled, m (EMA inside
                 # ``complete_punch_reward``). The stroke ramp in that term is
                 # the only price on the excursion, and its two constants were

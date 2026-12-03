@@ -870,6 +870,17 @@ class OnPolicyRunner:
                     # against the replay's 0.21 m.
                     "press_level": mean_valid(metrics.get("press_level", empty)),
                     "fist_gap_m": mean_valid(metrics.get("fist_gap", empty)),
+                    # ``pelvis_pump`` is the reading ``pelvis_pump_reward`` is
+                    # paid on: trunk speed along the fight line, enveloped over
+                    # one cycle. Paired with ``reach_m`` it says which gate is
+                    # shut -- 0.0 at reach 0.34 is a parked glove, 0.0 at 0.60
+                    # is a fighter who never arrived, and 0.4 at 0.34 is the
+                    # behaviour the term exists to buy. Watch it against
+                    # ``punch_stroke_m``: a pump that rises while stroke falls
+                    # is the force source moving off the arm, which is the
+                    # whole point; a pump that rises with stroke flat is a
+                    # lateral shuffle.
+                    "pelvis_pump": mean_valid(metrics.get("pelvis_pump", empty)),
                     # The one column without which the stroke ramp in
                     # ``punch_cycle`` cannot be set: it prices a travel that no
                     # other reading carries (``reach_m`` is shoulder-to-plate

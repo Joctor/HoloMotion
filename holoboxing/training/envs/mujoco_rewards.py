@@ -580,6 +580,50 @@ def terms(
         # 3:529: both winning opponents held contact for 52 s and 23 s per hand
         # and fell zero times. ``rewards.retract_after_score_reward`` is still
         # there if the question comes back.
+        # --- Source terms: time as a unit, and the trunk as the engine ---
+        # The two runs bracket the failure from both sides. 4241-4312 leaves
+        # the plate to accelerate: stroke 0.279, duty 0.30, 176 points.
+        # 4431-4466 welds the glove to the plate: stroke 0.171, ``press_level``
+        # 0.918, ``fist_gap`` 0.066, 152 points -- duty is high and eta
+        # collapsed, because a glove that does not travel delivers no impulse.
+        # 755 is neither: stroke 0.10, duty 0.79, 529. It holds the plate *and*
+        # delivers, because the force comes from 30 kg of trunk rocking at
+        # 2.3 Hz, not from the glove's own travel.
+        #
+        # 20.0 pays a loaded second at 20/s. Against ``official_point`` at
+        # 8.6/point and ~3 points/s at the current rhythm (26/s of punch
+        # income), 20 is the first price in this table that can compete with
+        # the event stream instead of decorating it: at duty 0.30 it is 360 a
+        # round, at 755's 0.79 it is 948, and 4241-4312's whole contact-side
+        # income today is 98.
+        (
+            "contact_hold",
+            20.0,
+            rewards.contact_hold_reward,
+            dict(asset_cfg=own, contact_ns=1.0),
+        ),
+        # 10.0 rather than the 20 the duty term carries, because the two are
+        # multiplicative in the behaviour they want (hold x pump) but additive
+        # in the table: a parked glove collects the first and nothing of this
+        # one, a shove collects this and little of that, and only the rocking
+        # press collects both. At 0.55 m/s of trunk speed and a 190 ms
+        # envelope the reading saturates around 0.6, so the ceiling here is
+        # ~360 a round -- enough to make the parked-glove corner (4431) pay
+        # less than the rocking one, not enough to buy a chase.
+        (
+            "pelvis_pump",
+            10.0,
+            rewards.pelvis_pump_reward,
+            dict(
+                asset_cfg=own,
+                speed_ref=0.55,
+                deadband=0.05,
+                decay=0.90,
+                near_m=0.34,
+                far_m=0.46,
+                load_floor=0.5,
+            ),
+        ),
         (
             "ko_terminal",
             3000.0,

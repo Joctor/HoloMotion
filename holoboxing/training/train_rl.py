@@ -567,6 +567,53 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
+        "--opponent-replay",
+        type=_common.existing_path,
+        default=None,
+        help=(
+            "path to a baked five-link table (.probe/bake755.py output) that "
+            "the sandbag plays back instead of holding a pose. This is the "
+            "only sandbag that moves: the crouch lowers the target and the jab "
+            "moves one wrist, and measured, neither changed us (deep crouch "
+            "left our pelvis at 0.691 with pitch +15.3 -- we leaned instead of "
+            "squatting; the jab moved nothing in 127 columns). A target that "
+            "never moves makes 'keep a glove on it' cheapest, and the policy "
+            "buys that by shortening the arm (stroke 0.298 -> 0.254, elbow "
+            "0.029 -> 0.016) -- an optimum that only exists against furniture. "
+            "Requires --training-mode standing, and refuses a crouch or a jab "
+            "alongside it: all three write the opponent's rows, and one writer "
+            "per row is the only thing that keeps whose command won answerable."
+        ),
+    )
+    parser.add_argument(
+        "--opponent-replay-speed",
+        type=float,
+        default=1.0,
+        help=(
+            "playback rate of --opponent-replay (0.25-1.0). Delivery is the "
+            "open question, not fidelity: the frozen tracker delivered 36%% of "
+            "a crouch ask and refuses fast wrist rows, so 1.0x may arrive as a "
+            "slow one. Half speed keeps the shape and halves the wrist speed, "
+            "and ego/replay_drop against ego/opponent_pelvis_h is what tells "
+            "'the flag did not arrive' from 'the tracker refused it'."
+        ),
+    )
+    parser.add_argument(
+        "--opponent-replay-lift",
+        type=float,
+        default=0.0,
+        help=(
+            "vertical offset, in metres, added to the replay's whole descent "
+            "(0 = play it verbatim). Verbatim starts the sandbag at its own "
+            "0.696 m stand and drops it 755's 12.3 cm, landing at 0.573 m mean "
+            "-- 6.6 cm below where 755 fights, because 755 opens at 0.762 m "
+            "over the sole in this FK. +0.066 reproduces 755's own height "
+            "instead. Neither is a correction of an error: verbatim is 'same "
+            "technique', the lift is 'same target', and this flag is how a run "
+            "says which one it asked."
+        ),
+    )
+    parser.add_argument(
         "--eval-crouch",
         type=float,
         default=None,
@@ -895,6 +942,53 @@ def main(argv=None):
                 "selfplay the opponent's reference is its own policy output, "
                 "and a scripted arm on top of that is two controllers on one "
                 "joint"
+            )
+    if args.opponent_replay is not None:
+        if args.training_mode != "standing":
+            parser.error(
+                "--opponent-replay requires --training-mode standing: in "
+                "selfplay the opponent's reference is its own policy output, "
+                "and a replay on top of that is two controllers on one joint"
+            )
+        # One writer per row. Each of these three owns the opponent's 225D
+        # reference -- the crouch its pelvis row, the jab a wrist row, the
+        # replay all five -- and letting two run would mean the later one
+        # silently deletes the earlier one's work while the log still claims
+        # both. That failure mode has no metric: the columns look like a
+        # tracker refusing a command that was never delivered.
+        for flag, value in (
+            ("--opponent-crouch", args.opponent_crouch),
+            ("--opponent-jab-period", args.opponent_jab_period),
+        ):
+            if value:
+                parser.error(
+                    f"{flag} contradicts --opponent-replay: both write the "
+                    "opponent's reference rows and the replay would overwrite "
+                    "the other's on every step. Run them as separate "
+                    "experiments, or drop the flag to let the replay own the "
+                    "whole body"
+                )
+        if not 0.25 <= args.opponent_replay_speed <= 1.0:
+            parser.error(
+                "--opponent-replay-speed must lie in [0.25, 1.0]: below a "
+                "quarter speed the recording stops reading as a fighter and "
+                "becomes a slowly drifting pose, which is the statue this "
+                "flag exists to replace"
+            )
+        if not -0.10 <= args.opponent_replay_lift <= 0.20:
+            parser.error(
+                "--opponent-replay-lift must lie in [-0.10, 0.20] m: the "
+                "recording descends 0.12 m, so a lift outside that range "
+                "either puts the sandbag on the 0.30 m fall line or lifts it "
+                "above its own stand, and both read as a broken replay rather "
+                "than as a posture"
+            )
+        if not args.opponent_replay.exists():
+            # ``existing_path`` already refuses a missing table at parse time;
+            # kept as a guard because the path is also accepted by callers that
+            # build the namespace directly.
+            parser.error(
+                f"--opponent-replay table is missing: {args.opponent_replay}"
             )
     if args.spawn_gap:
         if not 0.30 <= args.spawn_gap <= 1.90:

@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
 from holoboxing.data.contract import CompetitionAssets
 from holoboxing.training.envs.mujoco_env import MujocoSandbagEnv
@@ -113,6 +114,20 @@ def train(args, config, *, time_budget=None):
         standing = WorldStandingReference(
             reference, config.num_envs, args.device
         )
+    replay = None
+    replay_path = getattr(args, "opponent_replay", None)
+    if replay_path:
+        from holoboxing.training.replay_table import load as load_replay
+        from holoboxing.training.standing_reference import ReplayReference
+
+        replay = ReplayReference(
+            load_replay(replay_path),
+            config.num_envs,
+            args.device,
+            role=1,
+            speed=float(getattr(args, "opponent_replay_speed", 1.0) or 1.0),
+            lift=float(getattr(args, "opponent_replay_lift", 0.0) or 0.0),
+        )
     env = MujocoSandbagEnv(
         assets,
         paths,
@@ -121,6 +136,7 @@ def train(args, config, *, time_budget=None):
         args.output / ".runtime",
         config.seed,
         standing_reference=standing,
+        opponent_replay=replay,
         opponent_crouch=float(getattr(args, "opponent_crouch", 0.0) or 0.0),
         opponent_crouch_back=float(
             getattr(args, "opponent_crouch_back", 0.0) or 0.0
@@ -257,6 +273,23 @@ def train(args, config, *, time_budget=None):
                 "gap_wall": env.gap_wall_target or None,
                 "gap_wall_start": env.gap_wall_start or None,
                 "gap_wall_step": env.gap_wall_step or None,
+                # Which recording the sandbag is playing, and how fast. The
+                # table's identity cannot be recovered from a metric: a replay
+                # at half speed looks exactly like a tracker that refused the
+                # rows, and both look like "the sandbag still did nothing" if
+                # only the score is read.
+                "opponent_replay": (
+                    None if replay is None else Path(replay_path).name
+                ),
+                "opponent_replay_frames": (
+                    None if replay is None else replay.frames
+                ),
+                "opponent_replay_speed": (
+                    None if replay is None else replay.speed
+                ),
+                "opponent_replay_lift": (
+                    None if replay is None else replay.lift
+                ),
             }
         ),
         flush=True,

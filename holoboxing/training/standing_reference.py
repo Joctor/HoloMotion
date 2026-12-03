@@ -592,3 +592,305 @@ class JabReference:
         self.last_amount = amount[:, 0]
         return position, quaternion, anchor, height
 
+
+
+def _quat_mul(a, b):
+    """Hamilton product of two ``(w, x, y, z)`` quaternions, broadcast.
+
+    Written out rather than imported because the only other one in the tree
+    lives in ``holomotion``'s Isaac-side utilities, and this module has to stay
+    importable by the standalone trainer.
+    """
+    aw, ax, ay, az = a.unbind(-1)
+    bw, bx, by, bz = b.unbind(-1)
+    return torch.stack(
+        (
+            aw * bw - ax * bx - ay * by - az * bz,
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+        ),
+        -1,
+    )
+
+
+def _quat_conj(q):
+    return torch.cat((q[..., :1], -q[..., 1:]), -1)
+
+
+class ReplayReference:
+    """Play a recorded fighter's five link rows as the opponent's reference.
+
+    The thing this replaces is not a posture, it is the absence of motion.
+    ``WorldStandingReference`` locks one frame at reset and rewrites it every
+    step, so the sandbag's torso is a constant in the world; ``CrouchReference``
+    moves that constant down and ``JabReference`` moves one wrist. Between them
+    they cover "lower" and "one hand twitches", and neither is what the winner
+    does. Measured off 755's own replay (``.probe/bake755.py``):
+
+        pelvis over sole   0.479 - 0.762 m, mean 0.638, bobbing at 2.3 Hz
+                           with a 4.9 Hz component -- 4.9 Hz is the 200 ms
+                           scoring cooldown, so the body pulses at the punch
+                           rate, not beside it
+        both wrists        1.1 - 1.3 m/s mean, continuously, for all 60 s
+
+    Against that, our sandbag sits at 0.696 m and its wrists move at 0.00 m/s.
+    The policy has been learning the cheapest way to keep a glove on a target
+    that never moves, which is to shorten the arm (stroke 0.298 -> 0.254, elbow
+    0.029 -> 0.016) and stand up straight (pitch 29.7 -> 27.4). Both are real
+    optima and both are free only because the target is furniture.
+
+    So the replay is not a better statue, it is the same fighter that beat us,
+    played back kinematically. Everything hand-built was already in the data.
+
+    Three failure modes this is shaped around, each of which cost a round
+    somewhere else in this file:
+
+    * **The pull saturates, the wall does not.** ``CrouchReference`` offset mode
+      asked "go 12 cm below where you are" every step and delivered 8.4 cm,
+      because a command re-issued relative to the live body is a bid the body
+      answers 70% of and then gets asked again. Here the root is *set* from a
+      base captured at reset -- ``base_anchor + drop(t)`` -- never accumulated,
+      so the delivered height is the recorded height and cannot drift.
+
+    * **The root has to fall with the pelvis.** This is the bug that made the
+      first crouch report "the pelvis barely moves": the network is fed
+      ``target = ref_pos - anchor``, so a pelvis row below its own root is a
+      command for a body with longer legs than the skeleton has, and the tracker
+      answers with a compromise. ``anchor`` and ``height`` are written here on
+      every step, not once, which is also what makes the bob possible at all.
+
+    * **Translation is not motion.** The earlier ``ClosingReference`` translated
+      the opponent's rows toward us and flattened the sandbag in four updates
+      (pelvis 0.758 -> 0.10, tilt 5 -> 74 deg), because translating ``position``
+      while ``anchor`` stays put asks a standing tracker to slide its root 1.48 m
+      at 0.6 m/s: it does not step, it leans, and then it falls. The recorded
+      fighter walks 0.6 m/s too, so the same trap is waiting. The way out is not
+      to filter the travel out afterwards but to express each frame against its
+      own pelvis before it ever becomes a row: the body is then rigid around a
+      root that only ever moves vertically, which is a squat-and-bob, and the
+      walk becomes invisible by construction rather than by subtraction. The
+      sandbag fights on a treadmill, which is what a stationary reference has to
+      be; letting it travel is a separate experiment and needs a stepping
+      reference, not this one.
+
+    ``lift`` is the one hand-set number here, and it exists because two
+    defensible questions have different answers. Played verbatim, the sandbag
+    starts at its own 0.696 m stand and descends 755's 12.3 cm, landing at
+    0.573 m mean -- 6.6 cm below where 755 actually fights, because 755 opens at
+    0.762 m over the sole in this FK and we open at 0.696. That is "same
+    technique". ``lift=+0.066`` puts the sandbag at 755's own height, which is
+    "same target". Neither is a correction, so neither is the default: the flag
+    is how the run says which question it asked.
+
+    ``speed`` exists because delivery is the open question, not fidelity: the
+    frozen tracker delivered 36% of a crouch ask and refuses fast wrist rows in
+    the ``JabReference``, so a 1.0x replay may arrive as a slow one. Half speed
+    is the honest fallback -- it keeps the shape and halves the wrist speed --
+    and ``replay_drop`` / ``replay_speed`` in the log are what
+    tell "the flag did not arrive" from "the tracker refused it".
+    """
+
+    SPEED_RANGE = (0.25, 1.0)
+    LIFT_RANGE = (-0.10, 0.20)
+
+    def __init__(
+        self,
+        table,
+        num_envs,
+        device,
+        *,
+        role=1,
+        dt=0.02,
+        speed=1.0,
+        lift=0.0,
+    ):
+        if role not in (0, 1) or type(num_envs) is not int or num_envs < 1:
+            raise ValueError("Invalid replay role or environment count")
+        low, high = self.SPEED_RANGE
+        if not low <= float(speed) <= high:
+            raise ValueError(
+                f"replay speed must lie in [{low}, {high}], got {speed}"
+            )
+        if not dt > 0.0:
+            raise ValueError("replay needs the control period it advances by")
+        self.position = torch.as_tensor(
+            table["position"], dtype=torch.float32, device=device
+        )
+        self.quaternion = torch.as_tensor(
+            table["quaternion"], dtype=torch.float32, device=device
+        )
+        if self.position.dim() != 3 or self.position.shape[1:] != (
+            len(INPUT_LINK_NAMES),
+            3,
+        ):
+            raise ValueError(
+                "replay positions must be (frames, "
+                f"{len(INPUT_LINK_NAMES)}, 3), got "
+                f"{tuple(self.position.shape)}"
+            )
+        if self.quaternion.shape != (
+            self.position.shape[0],
+            len(INPUT_LINK_NAMES),
+            4,
+        ):
+            raise ValueError(
+                "replay quaternions must be (frames, "
+                f"{len(INPUT_LINK_NAMES)}, 4), got "
+                f"{tuple(self.quaternion.shape)}"
+            )
+        self.frames = int(self.position.shape[0])
+        if self.frames < 2:
+            raise ValueError("a replay needs at least two frames")
+        for name, tensor in (
+            ("position", self.position),
+            ("quaternion", self.quaternion),
+        ):
+            if not torch.isfinite(tensor).all():
+                raise ValueError(f"replay {name} contains a non-finite value")
+        norm = self.quaternion.norm(dim=-1)
+        if not torch.allclose(norm, torch.ones_like(norm), atol=1e-3):
+            raise ValueError("replay quaternions are not unit length")
+        self.fps = float(table["fps"])
+        if not self.fps > 0.0:
+            raise ValueError(f"replay fps must be positive, got {self.fps}")
+        self.role, self.num_envs, self.speed = role, num_envs, float(speed)
+        # The recording's own opening pelvis height, in the table's metres.
+        # Every descent is measured against it, so the sandbag descends exactly
+        # as far as 755 did rather than as far as some hand-typed depth says.
+        self.stand = float(self.position[0, PELVIS, 2])
+        # Vertical offset applied to the whole descent. Zero plays the
+        # recording verbatim: the sandbag starts at its own stand and drops by
+        # 755's 12.3 cm, which lands it at 0.573 m mean -- 6.6 cm below where
+        # 755 actually fights, because 755's opening stance (0.762 m over the
+        # sole in this FK) is that much taller than the sandbag's 0.696. A lift
+        # of +0.066 reproduces 755's absolute height instead. Both readings are
+        # defensible -- same technique, or same target -- and neither is a
+        # correction of an error, which is why it is a flag and not a default.
+        self.lift = float(lift)
+        low, high = self.LIFT_RANGE
+        if not low <= self.lift <= high:
+            raise ValueError(
+                f"replay lift must lie in [{low}, {high}] m, got {self.lift}"
+            )
+        # Replay frames per control step. 50 fps against a 20 ms step is 1.0,
+        # and the general form is kept so a 30 fps recording plays at the rate
+        # it was recorded instead of 0.6x -- a silent slowdown that would look
+        # exactly like a tracker refusing the rows.
+        self.advance = self.speed * float(dt) * self.fps
+        self.clock = torch.zeros(num_envs, device=device)
+        self.pending = torch.ones(num_envs, dtype=torch.bool, device=device)
+        # The sandbag's own root, captured once. Everything the replay emits is
+        # an offset from here, so a body shoved by contact does not drag the
+        # reference with it -- the same "never recenter" rule the standing hold
+        # follows.
+        self.base_anchor = torch.zeros(num_envs, 3, device=device)
+        self.base_height = torch.zeros(num_envs, 1, device=device)
+        self.base_quat = torch.zeros(num_envs, 4, device=device)
+        self.base_quat[:, 0] = 1.0
+        # Published for the log: how far below its own standing root the replay
+        # is asking the pelvis to be, in metres. Signed like the crouch depth
+        # (positive = lower), and it is a *command*, not a measurement.
+        self.last_drop = torch.zeros(num_envs, device=device)
+
+    def reset(self, ids):
+        """Fresh phase per episode, so the worlds do not bob in unison.
+
+        The standing hold gave every world the same locked pose, so a shared
+        clock was harmless. Here it would put all 2048 sandbags at the same
+        point of the same 60 s recording, which the advantage function can
+        memorise as a periodic signal instead of answering it as a threat.
+        """
+        self.clock[ids] = torch.rand(
+            len(ids), device=self.clock.device
+        ) * self.frames
+        self.pending[ids] = True
+
+    @torch.no_grad()
+    def apply(self, measured, position, quaternion, anchor, height):
+        ids = self.pending.nonzero().flatten()
+        if len(ids):
+            rows = 2 * ids + self.role
+            self.base_anchor[ids] = anchor[rows]
+            self.base_height[ids] = height[rows]
+            # The pose the standing hold just froze for this role, so the
+            # replay's first frame is a small deviation from it rather than a
+            # jump between two stances. Only the rotation is used as an
+            # absolute: positions are folded per frame (see below), which is
+            # what keeps the root the only thing that moves.
+            self.base_quat[ids] = quaternion[rows, 0]
+            self.pending[ids] = False
+        rows = slice(self.role, None, 2)
+        # Wrapped here, not on ``self.clock``: the clock has to keep growing so
+        # the five-frame horizon and the loop boundary stay consistent, and a
+        # wrapped clock would also make the phase quantise to zero after one
+        # lap. ``base`` is the only value that indexes the table directly, so it
+        # is the only one that has to be reduced.
+        base = torch.floor(self.clock).long() % self.frames
+        frames = torch.arange(5, device=self.clock.device)
+        index = (
+            base[:, None] + (frames * self.advance).round().long()[None, :]
+        ) % self.frames
+        pose = self.position[index]
+        # Split the fold in two axes, because the two want different things.
+        #
+        # In the floor plane the body is expressed against *its own* pelvis on
+        # each frame, so the root is the only thing that could carry travel and
+        # it never does: the sandbag bobs and sways in place. Folding against
+        # one fixed point instead would leave 755's 0.6 m/s walk inside the
+        # 100 ms horizon as a 6 cm sawtooth on the pelvis row, and a reference
+        # that slides forward and snaps back every control step is the
+        # ``ClosingReference`` failure in miniature -- the tracker answers by
+        # leaning, not by stepping.
+        #
+        # In z it is expressed against the pelvis of the frame being tracked
+        # now, so the horizon is the recording's own 100 ms of descent instead
+        # of one height repeated five times. Repeating it would ask the tracker
+        # to *hold* each height for 80 ms, which is a staircase rather than a
+        # bob -- the same mistake ``JabReference`` documents about copying one
+        # extension into all five frames.
+        #
+        # Folding everything against each link's own frame-0 position -- the
+        # obvious reading of "relative to the start" -- is the one that is
+        # wrong: every link is zero away from itself, so all five collapse onto
+        # the root on the first frame.
+        offset = torch.cat(
+            (
+                pose[..., :2] - pose[:, :, PELVIS:PELVIS + 1, :2],
+                pose[..., 2:] - self.position[base][:, PELVIS, 2][
+                    :, None, None, None
+                ],
+            ),
+            dim=-1,
+        )
+        # How far below the recording's own opening stance the pelvis is now.
+        # Measured against the table's frame 0 and not against the sandbag's
+        # live height, so it is a property of the recording: the same number
+        # every step, never re-issued relative to a body that partly complied.
+        # That distinction is the whole difference between the crouch that
+        # delivered 8.4 cm of a 12 cm ask and this one.
+        drop = self.position[base][:, PELVIS, 2] - self.stand
+        anchor[rows] = self.base_anchor + torch.stack(
+            (
+                torch.zeros_like(drop),
+                torch.zeros_like(drop),
+                drop + self.lift,
+            ),
+            dim=-1,
+        )
+        height[rows] = self.base_height + (drop + self.lift)[:, None]
+        position[rows] = anchor[rows][:, None, :] + offset
+        # Orientation as a delta from the recording's own first frame, composed
+        # onto the pose the hold froze. Position and rotation have to move
+        # together: a wrist row moved without its rotation is two commands on
+        # one joint, and the tracker resolves that by refusing both.
+        relative = _quat_mul(
+            _quat_conj(self.quaternion[base])[:, None],
+            self.quaternion[index],
+        )
+        quaternion[rows] = F.normalize(
+            _quat_mul(self.base_quat[:, None, None, :], relative), dim=-1
+        )
+        self.last_drop = -(drop + self.lift)
+        self.clock = self.clock + self.advance
+        return position, quaternion, anchor, height

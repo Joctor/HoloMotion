@@ -957,6 +957,19 @@ class OnPolicyRunner:
                             "wrist_speed", empty
                         )
                     ),
+                    # The replay's half of the same question, and the one column
+                    # that separates "the table never loaded" from "the tracker
+                    # refused the rows". ``opponent_pelvis_h`` answers neither:
+                    # a sandbag asked to drop 12 cm and delivered 4 looks the
+                    # same as one never asked, because both are a number between
+                    # 0.69 and 0.57 with nothing to compare it to. This is the
+                    # command; the posture columns are the delivery. Absent from
+                    # every run that played no recording, so a 0.000 means "off".
+                    "opponent_replay_drop": mean_valid(
+                        self.env.metrics.get(mirror, {}).get(
+                            "replay_drop", empty
+                        )
+                    ),
                     # Our own scripted arm, and it exists for the reason the
                     # ``punch_stroke`` column did not: a reference row that is
                     # written and a reference row that is followed are the same

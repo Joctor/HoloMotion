@@ -233,6 +233,7 @@ class MujocoSandbagEnv:
         opponent_crouch_base=0.71,
         opponent_jab_period=0.0,
         opponent_jab_reach=0.26,
+        opponent_replay=None,
         self_jab_period=0.0,
         self_jab_reach=0.17,
         self_jab_extend=0.05,
@@ -318,6 +319,19 @@ class MujocoSandbagEnv:
             if opponent_jab_period > 0.0
             else None
         )
+        # A recorded fighter instead of a held pose. Not a fourth distortion of
+        # the same statue: ``opponent_crouch`` moves the torso down and
+        # ``opponent_jab`` moves one wrist, and measured, neither moved us (the
+        # deep crouch left our pelvis at 0.691 with pitch +15.3, i.e. we leaned
+        # instead of squatting, and the jab produced no change in any of the 127
+        # columns). What the replay adds is the one thing the sandbag has never
+        # had -- a body that moves -- because the cheapest way to keep a glove
+        # on a target is only available while the target is furniture.
+        #
+        # Last in the chain by construction: it owns all five of the opponent's
+        # rows, so anything placed after it would be overwritten. The command
+        # line refuses the combinations instead of letting one silently win.
+        self.opponent_replay = opponent_replay
         # The same primitive on our own wrist rows, which is a different
         # experiment from the sandbag's: there the jab is a perturbation the
         # policy has to answer, here it is the technique the policy has to
@@ -480,6 +494,12 @@ class MujocoSandbagEnv:
                 # wrists and the crouch writes role 0's pelvis, so the two do
                 # not overlap and their relative order does not matter.
                 self.self_jab,
+                # Last, and it owns every one of the opponent's rows: a replay
+                # placed anywhere else would be partly overwritten by whatever
+                # follows it. The command line refuses a crouch or a jab
+                # alongside it for the same reason -- one writer per row is the
+                # only thing that keeps whose command won answerable.
+                self.opponent_replay,
             )
             if item is not None
         )
@@ -1730,6 +1750,24 @@ class MujocoSandbagEnv:
                         "wrist_speed": punch_speed(self, agent),
                     }
                     if index == 1 and self.opponent_jab is not None
+                    else {}
+                ),
+                # The replay's own pair, same argument as the jab's: the drop
+                # is what the reference asked for, ``opponent_pelvis_h`` is
+                # what the body produced. A replay drop of 0.0 is a wiring
+                # problem (the flag or the table never arrived); a drop of
+                # 0.05 m against a recorded 0.06 m is the tracker refusing the
+                # rows; and both are invisible in every other column.
+                **(
+                    {
+                        "replay_drop": self.opponent_replay.last_drop,
+                        "replay_speed": torch.full(
+                            (self.num_envs,),
+                            self.opponent_replay.speed,
+                            device=self.device,
+                        ),
+                    }
+                    if index == 1 and self.opponent_replay is not None
                     else {}
                 ),
                 # Ours, same pair and no pair: ``self_jab_cmd`` is what the

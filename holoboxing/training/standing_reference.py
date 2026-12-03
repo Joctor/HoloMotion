@@ -818,8 +818,16 @@ class ReplayReference:
         # follows.
         self.base_anchor = torch.zeros(num_envs, 3, device=device)
         self.base_height = torch.zeros(num_envs, 1, device=device)
-        self.base_quat = torch.zeros(num_envs, 4, device=device)
-        self.base_quat[:, 0] = 1.0
+        # One frozen orientation per *link*, not per body. The standing hold
+        # froze five distinct ones -- a pelvis, two wrists, two ankles -- and
+        # the replay's delta is a per-link delta, so composing each link's own
+        # delta onto its own base is what makes frame 0 reproduce the frozen
+        # pose exactly. A single body quaternion would snap all five links to
+        # the pelvis's orientation on the first step.
+        self.base_quat = torch.zeros(
+            num_envs, len(INPUT_LINK_NAMES), 4, device=device
+        )
+        self.base_quat[:, :, 0] = 1.0
         # Published for the log: how far below its own standing root the replay
         # is asking the pelvis to be, in metres. Signed like the crouch depth
         # (positive = lower), and it is a *command*, not a measurement.
@@ -845,11 +853,12 @@ class ReplayReference:
             rows = 2 * ids + self.role
             self.base_anchor[ids] = anchor[rows]
             self.base_height[ids] = height[rows]
-            # The pose the standing hold just froze for this role, so the
-            # replay's first frame is a small deviation from it rather than a
-            # jump between two stances. Only the rotation is used as an
-            # absolute: positions are folded per frame (see below), which is
-            # what keeps the root the only thing that moves.
+            # The pose the standing hold just froze for this role -- frame 0 of
+            # the horizon, all five links, so the replay's first frame is a
+            # small deviation from it rather than a jump between two stances.
+            # Only the rotation is used as an absolute: positions are folded
+            # per frame (see below), which is what keeps the root the only
+            # thing that moves.
             self.base_quat[ids] = quaternion[rows, 0]
             self.pending[ids] = False
         rows = slice(self.role, None, 2)
@@ -916,12 +925,17 @@ class ReplayReference:
         # onto the pose the hold froze. Position and rotation have to move
         # together: a wrist row moved without its rotation is two commands on
         # one joint, and the tracker resolves that by refusing both.
+        #
+        # ``base_quat`` is (worlds, links, 4) and gets one axis inserted, so it
+        # broadcasts against ``relative`` (worlds, horizon, links, 4) along the
+        # horizon. Composing the *same* quaternion onto all five links would
+        # be the body-quaternion mistake again, one axis over.
         relative = _quat_mul(
             _quat_conj(self.quaternion[base])[:, None],
             self.quaternion[index],
         )
         quaternion[rows] = F.normalize(
-            _quat_mul(self.base_quat[:, None, None, :], relative), dim=-1
+            _quat_mul(self.base_quat[:, None], relative), dim=-1
         )
         self.last_drop = -(drop + self.lift)
         self.clock = self.clock + self.advance

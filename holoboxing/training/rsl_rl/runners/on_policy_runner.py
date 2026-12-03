@@ -970,6 +970,18 @@ class OnPolicyRunner:
                             "replay_drop", empty
                         )
                     ),
+                    # The joint replay's own column, and it means something
+                    # different from the drop above: there is no tracker to
+                    # refuse a joint angle, so the only question left is
+                    # whether the recording is playing at all. A frame index
+                    # that sweeps the table while ``opponent_pelvis_h`` stays
+                    # at 0.766 is the one failure this path can still have --
+                    # the angles arrived, the root did not sink.
+                    "opponent_joint_frame": mean_valid(
+                        self.env.metrics.get(mirror, {}).get(
+                            "joint_frame", empty
+                        )
+                    ),
                     # Our own scripted arm, and it exists for the reason the
                     # ``punch_stroke`` column did not: a reference row that is
                     # written and a reference row that is followed are the same

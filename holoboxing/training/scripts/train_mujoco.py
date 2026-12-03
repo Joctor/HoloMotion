@@ -128,6 +128,25 @@ def train(args, config, *, time_budget=None):
             speed=float(getattr(args, "opponent_replay_speed", 1.0) or 1.0),
             lift=float(getattr(args, "opponent_replay_lift", 0.0) or 0.0),
         )
+    # The joint replay is a different table *and* a different class: it reads
+    # the same file only if that file was baked with the joint array, and it
+    # writes PD targets instead of reference rows. Built here rather than
+    # inside the environment so a missing array fails before 2048 worlds are
+    # spawned, which is where the five-link version used to fail too.
+    joint_replay = None
+    joint_path = getattr(args, "opponent_joint_replay", None)
+    if joint_path:
+        from holoboxing.training.replay_table import load as load_replay
+        from holoboxing.training.standing_reference import JointReplay
+
+        joint_replay = JointReplay(
+            load_replay(joint_path),
+            config.num_envs,
+            args.device,
+            speed=float(
+                getattr(args, "opponent_joint_replay_speed", 1.0) or 1.0
+            ),
+        )
     env = MujocoSandbagEnv(
         assets,
         paths,
@@ -137,6 +156,7 @@ def train(args, config, *, time_budget=None):
         config.seed,
         standing_reference=standing,
         opponent_replay=replay,
+        opponent_joint_replay=joint_replay,
         opponent_crouch=float(getattr(args, "opponent_crouch", 0.0) or 0.0),
         opponent_crouch_back=float(
             getattr(args, "opponent_crouch_back", 0.0) or 0.0
@@ -289,6 +309,21 @@ def train(args, config, *, time_budget=None):
                 ),
                 "opponent_replay_lift": (
                     None if replay is None else replay.lift
+                ),
+                # Which body the sandbag is, not just which file: the joint
+                # replay drives the legs directly, so its table must be one
+                # baked with the 29-column array. Recording the mode here is
+                # what makes "the pelvis did not sink" readable after the fact
+                # -- in the joint mode it means the root never followed, in the
+                # five-link mode it means the tracker refused.
+                "opponent_joint_replay": (
+                    None if joint_replay is None else Path(joint_path).name
+                ),
+                "opponent_joint_replay_frames": (
+                    None if joint_replay is None else joint_replay.frames
+                ),
+                "opponent_joint_replay_speed": (
+                    None if joint_replay is None else joint_replay.speed
                 ),
             }
         ),

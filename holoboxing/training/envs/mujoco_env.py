@@ -234,6 +234,7 @@ class MujocoSandbagEnv:
         opponent_jab_period=0.0,
         opponent_jab_reach=0.26,
         opponent_replay=None,
+        opponent_joint_replay=None,
         self_jab_period=0.0,
         self_jab_reach=0.17,
         self_jab_extend=0.05,
@@ -332,6 +333,20 @@ class MujocoSandbagEnv:
         # rows, so anything placed after it would be overwritten. The command
         # line refuses the combinations instead of letting one silently win.
         self.opponent_replay = opponent_replay
+        # The short circuit around the five-link contract: 755's own 29 joint
+        # angles written into the opponent's PD targets, bypassing the frozen
+        # tracker entirely. It exists because five points say where the pelvis
+        # and wrists are and nothing about the knee, and the tracker answered a
+        # 10.9 cm crouch with 5.6 cm. It is not a ``reference_overrides`` entry
+        # -- those edit the five-link reference the tracker reads, this replaces
+        # the tracker's output -- so it is kept out of that tuple and applied
+        # after ``lower.autonomous`` instead.
+        self.opponent_joint_replay = opponent_joint_replay
+        if opponent_replay is not None and opponent_joint_replay is not None:
+            raise ValueError(
+                "opponent_replay and opponent_joint_replay write the same body; "
+                "pick one"
+            )
         # The same primitive on our own wrist rows, which is a different
         # experiment from the sandbag's: there the jab is a perturbation the
         # policy has to answer, here it is the technique the policy has to
@@ -1068,6 +1083,8 @@ class MujocoSandbagEnv:
         self.physics.reset(ids)
         for override in self.reference_overrides:
             override.reset(ids)
+        if self.opponent_joint_replay is not None:
+            self.opponent_joint_replay.reset(ids)
         qpos = wp.to_torch(self.physics.data.qpos)
         extent = torch.tensor(
             [0.05, 0.05, 0.01, 0.1, 0.1, 0.2], device=self.device
@@ -1527,6 +1544,13 @@ class MujocoSandbagEnv:
             manager.prev_action.copy_(manager.action)
             manager.action.copy_(joint_actions[agent])
             self.physics.targets[:, role] = outputs["joint_target"][agent]
+        # After the loop, never inside it: the loop writes the tracker's answer
+        # for both roles, so anything placed before it is overwritten by the
+        # very body this class exists to bypass. ``targets`` is the PD position
+        # setpoint -- absolute radians, trainer joint order -- which is exactly
+        # what the recording stores, so there is nothing to convert here.
+        if self.opponent_joint_replay is not None:
+            self.physics.targets[:, 1] = self.opponent_joint_replay.targets()
         for _ in range(4):
             self.physics.substep()
         self._sim_step_counter += 4
@@ -1768,6 +1792,27 @@ class MujocoSandbagEnv:
                         ),
                     }
                     if index == 1 and self.opponent_replay is not None
+                    else {}
+                ),
+                # The joint replay has no command to compare against, because
+                # the command *is* the joint angle and the joints are the body:
+                # there is no tracker in between to refuse it. What can still
+                # go wrong is the phase -- a clock that never advances, or a
+                # reset that leaves every world on the same frame -- so the
+                # frame index is what gets published. Read it against
+                # ``opponent_pelvis_h``: a frame index that sweeps 0-2999 while
+                # the pelvis stays at 0.766 means the angles arrived but the
+                # root never sank, which is the one failure this design can
+                # still have.
+                **(
+                    {
+                        # float, because the runner averages it across worlds
+                        # and ``mean`` is not defined for an integer tensor.
+                        "joint_frame": (
+                            self.opponent_joint_replay.last_frame.float()
+                        ),
+                    }
+                    if index == 1 and self.opponent_joint_replay is not None
                     else {}
                 ),
                 # Ours, same pair and no pair: ``self_jab_cmd`` is what the

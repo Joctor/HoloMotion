@@ -4,6 +4,7 @@ import torch
 from torch.nn import functional as F
 
 from holoboxing.evaluation.runtime.model_contract import INPUT_LINK_NAMES
+from holoboxing.training.tasks.combat.config.sandbag import JOINT_NAMES
 from holoboxing.training.tasks.combat.mdp.geometry import decode_output
 from holomotion.src.utils.torch_utils import quat_from_matrix
 
@@ -713,14 +714,14 @@ class ReplayReference:
       be; letting it travel is a separate experiment and needs a stepping
       reference, not this one.
 
-    ``lift`` is the one hand-set number here, and it exists because two
-    defensible questions have different answers. Played verbatim, the sandbag
-    starts at its own 0.696 m stand and descends 755's 10.9 cm, landing at
-    0.587 m mean -- 6.8 cm below where 755 actually fights, because 755 opens at
-    0.764 m over the sole in this FK and we open at 0.696. That is "same
-    technique". ``lift=+0.068`` puts the sandbag at 755's own height, which is
-    "same target". Neither is a correction, so neither is the default: the flag
-    is how the run says which question it asked.
+    ``lift`` is the one hand-set number here, and its default of 0 needs no
+    defence: the sandbag starts at its own 0.766 m stand, descends 755's
+    10.9 cm, and lands at 0.657 m mean -- 755's own mean is 0.6569, so zero is
+    "same absolute height" to the millimetre. Positive lift raises the body,
+    asking for a shallower squat than the recording, which is a different
+    question ("same technique, less depth") and one the frozen tracker can
+    actually deliver. Neither reading is a correction of an error, so neither
+    is hardcoded; the flag is how the run says which question it asked.
 
     ``speed`` exists because delivery is the open question, not fidelity: the
     frozen tracker delivered 36% of a crouch ask and refuses fast wrist rows in
@@ -807,13 +808,22 @@ class ReplayReference:
         self.stand = float(self.position[0, PELVIS, 2] - sole[0])
         self.descent = (self.position[:, PELVIS, 2] - sole) - self.stand
         # Vertical offset applied to the whole descent. Zero plays the
-        # recording verbatim: the sandbag starts at its own stand and drops by
-        # 755's 10.9 cm, which lands it at 0.587 m mean -- 6.8 cm below where
-        # 755 actually fights, because 755's opening stance (0.764 m over the
-        # sole in this FK) is that much taller than the sandbag's 0.696. A lift
-        # of +0.068 reproduces 755's absolute height instead. Both readings are
-        # defensible -- same technique, or same target -- and neither is a
-        # correction of an error, which is why it is a flag and not a default.
+        # recording verbatim: the sandbag starts at its own stand (0.766 m in
+        # world z) and drops by 755's 10.9 cm, landing at 0.657 m mean. The
+        # table's own mean pelvis height is 0.6569, so zero *is* "same absolute
+        # height", to the millimetre -- an earlier version of this comment
+        # claimed it landed at 0.587 and needed +0.068 to get back, which
+        # subtracted the sandbag's over-sole stand (0.696) from a world-z
+        # number. Positive lift raises the body, i.e. asks for a shallower
+        # squat than the recording.
+        #
+        # Measured, not reasoned. At +0.068 the command was 0.043 and the body
+        # delivered 0.041 -- it followed, because the ask was small. At 0 the
+        # command is 0.109 and the same body delivers 0.056, stalling at
+        # 0.705-0.710: the frozen lower controller saturates near 0.70 m and
+        # hands back about half of anything deeper. Both readings are
+        # defensible (same technique, or same target), which is why it is a
+        # flag and not a default; 0 is the one that reproduces 755.
         self.lift = float(lift)
         low, high = self.LIFT_RANGE
         if not low <= self.lift <= high:
@@ -961,3 +971,96 @@ class ReplayReference:
         self.last_drop = -(drop + self.lift)
         self.clock = self.clock + self.advance
         return position, quaternion, anchor, height
+
+
+class JointReplay:
+    """Play 755's 29 joint angles straight into the PD targets.
+
+    ``ReplayReference`` speaks the reference contract -- five link poses -- and
+    leaves the joint angles to the frozen lower controller. That controller
+    answers a 10.9 cm crouch with 5.6 cm, because five points do not say how
+    the knee should bend and the tracker never learned a squat that deep. The
+    recording *has* the answer: ``joint_pos`` is 3000 rows of 29 absolute
+    angles, baked into the same table under ``"joint"``.
+
+    This class is the short circuit. It writes those angles into
+    ``physics.targets`` after the controller has run, so the legs go where 755's
+    legs went instead of where the tracker guessed. Nothing about the reference
+    contract is involved: no fold, no anchor, no quaternion composition, no
+    ``lift``. One row in, one row out.
+
+    Two things it deliberately does *not* do.
+
+    * **It does not move the root.** Joint angles decide how long the leg is
+      (hip-to-ankle distance), not where the hip sits. Bending the knee while
+      the pelvis stays put lifts the foot off the ground -- 16.8 cm at the
+      deepest frame, 10.9 cm on average. Whether gravity then pulls the pelvis
+      down is a physics question, not a command: the PD loop may hold the body
+      up instead. That is why ``pelvis_h`` is logged next to this and why the
+      first run is read as "did the body follow the legs", not assumed.
+
+    * **It does not write ``qpos``.** Setting the root directly would be a
+      teleport every 20 ms: velocities become discontinuities and the contact
+      solver sees impulses that never happened. If the body does not sink on
+      its own, the fix is a root offset written like ``ReplayReference``'s
+      anchor, not a qpos poke.
+
+    The angles are absolute and in the trainer's own joint order, both settled
+    at bake time -- see ``.probe/bake755.py``. A table baked before the joint
+    array existed raises here by name rather than silently playing five links
+    through a class that promised joints.
+    """
+
+    SPEED_RANGE = (0.25, 1.0)
+
+    def __init__(self, table, num_envs, device, *, dt=0.02, speed=1.0):
+        if type(num_envs) is not int or num_envs < 1:
+            raise ValueError("Invalid replay environment count")
+        low, high = self.SPEED_RANGE
+        if not low <= float(speed) <= high:
+            raise ValueError(
+                f"joint replay speed must lie in [{low}, {high}], got {speed}"
+            )
+        if "joint" not in table:
+            raise ValueError(
+                "replay table has no 'joint' array; re-bake it with "
+                ".probe/bake755.py (the five-link table predates it)"
+            )
+        self.joint = _table_tensor(table["joint"], device)
+        if self.joint.dim() != 2 or self.joint.shape[1] != len(JOINT_NAMES):
+            raise ValueError(
+                f"joint replay must be (frames, {len(JOINT_NAMES)}), got "
+                f"{tuple(self.joint.shape)}"
+            )
+        if not torch.isfinite(self.joint).all():
+            raise ValueError("joint replay contains a non-finite angle")
+        self.frames = int(self.joint.shape[0])
+        if self.frames < 2:
+            raise ValueError("a replay needs at least two frames")
+        self.fps = float(table["fps"])
+        if not self.fps > 0.0:
+            raise ValueError(f"replay fps must be positive, got {self.fps}")
+        self.num_envs, self.speed = num_envs, float(speed)
+        self.advance = self.speed * float(dt) * self.fps
+        # Random phase per episode for the same reason ``ReplayReference``
+        # draws one: 2048 worlds marching through the same 60 s recording in
+        # lockstep is a periodic signal the advantage function can memorise,
+        # not a threat it has to answer.
+        self.clock = torch.zeros(num_envs, device=device)
+        self.last_frame = torch.zeros(
+            num_envs, dtype=torch.long, device=device
+        )
+
+    def reset(self, ids):
+        self.clock[ids] = torch.rand(
+            len(ids), device=self.clock.device
+        ) * self.frames
+
+    @torch.no_grad()
+    def targets(self):
+        """The 29 PD targets for this control step, then advance the clock."""
+        base = torch.floor(self.clock).long() % self.frames
+        self.clock = self.clock + self.advance
+        self.last_frame = base
+        return self.joint[base]
+

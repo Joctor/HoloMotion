@@ -605,12 +605,43 @@ def main(argv=None):
         help=(
             "vertical offset, in metres, added to the replay's whole descent "
             "(0 = play it verbatim). Verbatim starts the sandbag at its own "
-            "0.696 m stand and drops it 755's 10.9 cm, landing at 0.587 m mean "
-            "-- 6.8 cm below where 755 fights, because 755 opens at 0.764 m "
-            "over the sole in this FK. +0.068 reproduces 755's own height "
-            "instead. Neither is a correction of an error: verbatim is 'same "
-            "technique', the lift is 'same target', and this flag is how a run "
-            "says which one it asked."
+            "0.766 m stand and drops it 755's 10.9 cm, landing at 0.657 m mean "
+            "-- which is 755's own 0.6569 m, to the millimetre, so 0 is 'same "
+            "absolute height'. Positive raises the body, i.e. asks for a "
+            "shallower squat. Measured: +0.068 delivered 0.725 (4.3 cm of the "
+            "10.9, because it cancelled 60% of the ask before the tracker saw "
+            "it), and 0 delivers 0.710 -- the tracker saturates near 0.70 and "
+            "hands back half of anything deeper. If the body refuses the "
+            "descent, that is the tracker's limit, not this number's."
+        ),
+    )
+    parser.add_argument(
+        "--opponent-joint-replay",
+        type=_common.existing_path,
+        default=None,
+        help=(
+            "path to a baked table that also carries 755's 29 joint angles, "
+            "played straight into the opponent's PD targets. This bypasses the "
+            "five-link reference and the frozen lower controller entirely: "
+            "the tracker answered a 10.9 cm crouch with 5.6 cm because five "
+            "points say nothing about the knee, and the recording already has "
+            "the knee. Requires a table baked after the joint array existed "
+            "(--opponent-replay tables do not have it), --training-mode "
+            "standing, and no crouch/jab/five-link replay alongside it. Watch "
+            "ego/opponent_pelvis_h: the angles do not move the root, so a "
+            "pelvis that stays at 0.766 means the body did not sink under its "
+            "own legs."
+        ),
+    )
+    parser.add_argument(
+        "--opponent-joint-replay-speed",
+        type=float,
+        default=1.0,
+        help=(
+            "playback rate of --opponent-joint-replay (0.25-1.0). Unlike the "
+            "five-link replay there is no tracker to slow it down, so 1.0 is "
+            "the recording's own 50 fps against the 20 ms control step; lower "
+            "it only when the PD loop cannot follow the recorded speed."
         ),
     )
     parser.add_argument(
@@ -989,6 +1020,46 @@ def main(argv=None):
             # build the namespace directly.
             parser.error(
                 f"--opponent-replay table is missing: {args.opponent_replay}"
+            )
+    if args.opponent_joint_replay is not None:
+        if args.training_mode != "standing":
+            parser.error(
+                "--opponent-joint-replay requires --training-mode standing: in "
+                "selfplay the opponent's body is its own policy, and writing "
+                "joint targets on top of that is two controllers on one joint"
+            )
+        # This one bypasses the reference contract, so it cannot be combined
+        # with anything that edits it -- not because the rows would clash
+        # (there are no rows) but because the edits would be read by a tracker
+        # whose output is then discarded. A crouch that is computed, fed to a
+        # controller, and thrown away is worse than no crouch: it costs the run
+        # and teaches nothing.
+        if args.opponent_replay is not None:
+            parser.error(
+                "--opponent-joint-replay and --opponent-replay both drive the "
+                "opponent; the joint replay replaces the tracker's output "
+                "instead of editing its input, so the five-link replay's rows "
+                "would be computed and then discarded"
+            )
+        for flag, value in (
+            ("--opponent-crouch", args.opponent_crouch),
+            ("--opponent-jab-period", args.opponent_jab_period),
+        ):
+            if value:
+                parser.error(
+                    f"{flag} contradicts --opponent-joint-replay: those edit "
+                    "the five-link reference the tracker reads, and the joint "
+                    "replay discards the tracker's answer"
+                )
+        if not 0.25 <= args.opponent_joint_replay_speed <= 1.0:
+            parser.error(
+                "--opponent-joint-replay-speed must lie in [0.25, 1.0]: below "
+                "a quarter speed the recording stops reading as a fighter"
+            )
+        if not args.opponent_joint_replay.exists():
+            parser.error(
+                "--opponent-joint-replay table is missing: "
+                f"{args.opponent_joint_replay}"
             )
     if args.spawn_gap:
         if not 0.30 <= args.spawn_gap <= 1.90:

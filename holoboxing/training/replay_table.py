@@ -67,13 +67,19 @@ def _header(raw, name):
 
 
 def load(path):
-    """Return ``{"position", "quaternion", "fps"}``.
+    """Return ``{"position", "quaternion", "fps"}`` and, if baked, ``"joint"``.
 
     Each array comes back as ``(shape, flat values)`` -- the pair, not a nested
     list and not an array. The caller reshapes; ``ReplayReference`` does it in
     ``_table_tensor``. Building the nested structure here would cost a Python
     loop over every element for no gain, and returning an array would need the
     numpy this module exists to avoid.
+
+    ``joint`` is optional because it arrived later than the five-link table and
+    a run may still want the old one: a table baked before it existed is a
+    valid five-link table, not a corrupt one. What is *not* allowed is silence
+    -- ``JointReplay`` refuses a table without the key by name, so "the joints
+    did not arrive" reads as that, instead of as a body that would not crouch.
     """
     path = Path(path)
     if not path.exists():
@@ -102,8 +108,12 @@ def load(path):
     for name in ("position", "quaternion", "fps"):
         if name not in arrays:
             raise ValueError(f"replay table {path} has no {name!r} array")
-    return {
+    table = {
         "position": (arrays["position"][0], list(arrays["position"][1])),
         "quaternion": (arrays["quaternion"][0], list(arrays["quaternion"][1])),
         "fps": float(arrays["fps"][1][0]),
     }
+    if "joint" in arrays:
+        table["joint"] = (arrays["joint"][0], list(arrays["joint"][1]))
+    return table
+
